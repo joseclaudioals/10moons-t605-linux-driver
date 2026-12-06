@@ -1,0 +1,163 @@
+#include "driver.h"
+#include "config.h"
+#include "tablet.h"
+#include "virtual_input.h"
+
+#include <errno.h>
+#include <linux/input.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static unsigned int limited(unsigned int value, unsigned int max)
+{
+    return value > max ? max : value;
+}
+
+static bool relay_shortcuts(int fd, const unsigned char *usages,
+                            unsigned int pen_buttons,
+                            const struct shortcut *shortcuts, size_t count,
+                            bool *pressed)
+{
+    bool next[KEY_CNT] = {0};
+    for (size_t i = 0; i < count; ++i) {
+        bool held = memchr(usages, shortcuts[i].usage, 5) != NULL;
+        if (i >= TABLET_BUTTONS)
+            held |= (pen_buttons & (2u << (i - PEN_BUTTON_1))) != 0;
+        if (shortcuts[i].key == 0 || !held)
+            continue;
+        next[shortcuts[i].key] = true;
+        for (size_t j = 0; j < MODIFIER_COUNT; ++j) {
+            if (shortcuts[i].modifiers & (1u << j))
+                next[virtual_input_modifier_keys[j]] = true;
+        }
+    }
+
+    struct input_event events[KEY_CNT + 1];
+    size_t emitted = 0;
+    /* Release keys before modifiers and press modifiers before keys. */
+    for (int phase = 0; phase < 4; ++phase) {
+        bool press = phase >= 2;
+        bool modifier_phase = phase == 1 || phase == 2;
+        for (unsigned int key = 1; key < KEY_CNT; ++key) {
+            if (pressed[key] == next[key] || next[key] != press)
+                continue;
+            bool modifier = false;
+            for (size_t j = 0; j < MODIFIER_COUNT; ++j)
+                modifier |= key == virtual_input_modifier_keys[j];
+            if (modifier == modifier_phase)
+                events[emitted++] = (struct input_event){
+                    .type = EV_KEY, .code = (uint16_t)key, .value = press,
+                };
+        }
+    }
+    if (emitted == 0)
+        return true;
+    events[emitted++] = (struct input_event){.type = EV_SYN, .code = SYN_REPORT};
+    if (!virtual_input_write(fd, events, emitted))
+        return false;
+    memcpy(pressed, next, sizeof(next));
+    return true;
+}
+
+static int relay_pen(int source, int output, int keyboard, const struct pen_settings *settings,
+                     const struct shortcut *shortcuts, size_t count)
+{
+    bool pressed[KEY_CNT] = {0};
+    unsigned char tablet_usages[5] = {0};
+    unsigned int pen_buttons = 0;
+    unsigned char report[4096];
+    for (;;) {
+        ssize_t size = read(source, report, sizeof(report));
+        if (size < 0 && errno == EINTR)
+            continue;
+        if (size == 0 || (size < 0 && (errno == ENODEV || errno == EIO)))
+            return 0;
+        if (size < 0) {
+            perror("read T605 pen");
+            return 1;
+        }
+        if (size == 8 && report[0] == 0x02) {
+            memcpy(tablet_usages, report + 3, sizeof(tablet_usages));
+            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+                return 1;
+            struct input_event events[] = {
+                {.type = EV_KEY, .code = BTN_STYLUS,
+                 .value = shortcuts[PEN_BUTTON_1].key == 0 &&
+                          ((pen_buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+                {.type = EV_KEY, .code = BTN_STYLUS2,
+                 .value = shortcuts[PEN_BUTTON_2].key == 0 &&
+                          ((pen_buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
+                {.type = EV_SYN, .code = SYN_REPORT},
+            };
+            if (!virtual_input_write(output, events, sizeof(events) / sizeof(events[0])))
+                return 1;
+            continue;
+        }
+        struct tablet_pen_report pen;
+        if (!tablet_decode_pen_report(report, (size_t)size, &pen) || pen.has_tilt)
+            continue;
+
+        bool proximity = pen.proximity;
+        bool tip = proximity && pen.tip;
+        unsigned int buttons = proximity ? pen.barrel_buttons : 0;
+        if (buttons != pen_buttons) {
+            pen_buttons = buttons;
+            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+                return 1;
+        }
+        int raw_x = (int)limited(pen.x, PEN_COORDINATE_MAX);
+        int raw_y = (int)limited(pen.y, PEN_COORDINATE_MAX);
+        int x = settings->swap_axes ? raw_y : raw_x;
+        int y = settings->swap_axes ? raw_x : raw_y;
+        if (settings->invert_x)
+            x = PEN_COORDINATE_MAX - x;
+        if (settings->invert_y)
+            y = PEN_COORDINATE_MAX - y;
+        int pressure = tip ? (int)limited(pen.pressure, (unsigned int)settings->pressure_max) : 0;
+        pressure = pressure <= settings->pressure_min ? 0 :
+                   (pressure - settings->pressure_min) * PEN_PRESSURE_MAX /
+                   (settings->pressure_max - settings->pressure_min);
+        struct input_event events[] = {
+            {.type = EV_KEY, .code = BTN_TOUCH, .value = tip},
+            {.type = EV_ABS, .code = ABS_X, .value = x},
+            {.type = EV_ABS, .code = ABS_Y, .value = y},
+            {.type = EV_ABS, .code = ABS_PRESSURE, .value = pressure},
+            {.type = EV_KEY, .code = BTN_STYLUS,
+             .value = shortcuts[PEN_BUTTON_1].key == 0 &&
+                      ((buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+            {.type = EV_KEY, .code = BTN_STYLUS2,
+             .value = shortcuts[PEN_BUTTON_2].key == 0 &&
+                      ((buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
+            {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
+            {.type = EV_SYN, .code = SYN_REPORT},
+        };
+        if (!virtual_input_write(output, events, sizeof(events) / sizeof(events[0])))
+            return 1;
+    }
+}
+
+int driver_run(int source, const char *config)
+{
+    struct shortcut shortcuts[SHORTCUT_COUNT];
+    size_t shortcut_count = sizeof(shortcuts) / sizeof(shortcuts[0]);
+    struct pen_settings settings;
+    if (!load_config(config, &settings, shortcuts))
+        return 1;
+
+    char tablet[TABLET_PHYSICAL_PATH_SIZE];
+    if (!tablet_get_parent_path(source, tablet))
+        return 1;
+
+    struct virtual_input input;
+    if (!virtual_input_open(&input, tablet, settings.swap_axes, shortcuts, shortcut_count))
+        return 1;
+
+    puts("T605 virtual pen active. Press Ctrl+C to stop.");
+    fflush(stdout);
+    int result = relay_pen(source, input.pen_fd, input.keyboard_fd, &settings, shortcuts, shortcut_count);
+    virtual_input_close(&input);
+    return result;
+}
