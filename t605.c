@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -12,7 +14,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-enum { PEN_COORDINATE_MAX = 4096, PEN_PRESSURE_MAX = 2047 };
+enum { PEN_COORDINATE_MAX = 4096 };
 
 static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
 
@@ -214,124 +216,9 @@ static unsigned int limited(unsigned int value, unsigned int max)
     return value > max ? max : value;
 }
 
-struct shortcut {
-    const char *name;
-    unsigned char usage;
-    unsigned int key;
-    unsigned int modifiers;
-};
-
-enum { TABLET_BUTTONS = 6, PEN_BUTTON_1 = TABLET_BUTTONS, PEN_BUTTON_2, SHORTCUT_COUNT };
-
-struct pen_settings {
-    int swap_axes;
-    int invert_x;
-    int invert_y;
-    int pressure_min;
-    int pressure_max;
-};
-
-static const unsigned int modifier_keys[] = {
+static const unsigned int modifier_keys[MODIFIER_COUNT] = {
     KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
 };
-enum { MODIFIER_COUNT = sizeof(modifier_keys) / sizeof(modifier_keys[0]) };
-
-static bool load_config(const char *path, struct pen_settings *pen,
-                        struct shortcut *shortcuts, size_t count)
-{
-    bool use_default = path == NULL;
-    if (use_default)
-        path = "settings.conf";
-    FILE *file = fopen(path, "r");
-    if (file == NULL) {
-        if (use_default && errno == ENOENT)
-            return true;
-        perror(path);
-        return false;
-    }
-
-    char line[256];
-    unsigned int number = 0;
-    bool seen[SHORTCUT_COUNT] = {0};
-    bool valid = true;
-    struct {
-        const char *name;
-        int *value;
-        int maximum;
-        bool seen;
-    } settings[] = {
-        {"swap-axes", &pen->swap_axes, 1, false},
-        {"invert-x", &pen->invert_x, 1, false},
-        {"invert-y", &pen->invert_y, 1, false},
-        {"pressure-min", &pen->pressure_min, PEN_PRESSURE_MAX, false},
-        {"pressure-max", &pen->pressure_max, PEN_PRESSURE_MAX, false},
-    };
-    while (fgets(line, sizeof(line), file) != NULL) {
-        ++number;
-        if (strchr(line, '\n') == NULL && !feof(file)) {
-            valid = false;
-            break;
-        }
-        char *comment = strchr(line, '#');
-        if (comment != NULL)
-            *comment = '\0';
-        char name[32], key_text[32], mask_text[32], extra;
-        int fields = sscanf(line, "%31s %31s %31s %c", name, key_text, mask_text, &extra);
-        if (fields == EOF)
-            continue;
-        size_t option = 0;
-        size_t options = sizeof(settings) / sizeof(settings[0]);
-        while (option < options && strcmp(settings[option].name, name) != 0)
-            ++option;
-        if (option < options) {
-            if (fields != 2 || settings[option].seen) {
-                valid = false;
-                break;
-            }
-            char *end;
-            long value = strtol(key_text, &end, 10);
-            if (*end || value < 0 || value > settings[option].maximum) {
-                valid = false;
-                break;
-            }
-            *settings[option].value = (int)value;
-            settings[option].seen = true;
-            continue;
-        }
-        if (fields != 3) {
-            valid = false;
-            break;
-        }
-        char *key_end, *mask_end;
-        long key = strtol(key_text, &key_end, 10);
-        long modifiers = strtol(mask_text, &mask_end, 10);
-
-        size_t button = 0;
-        while (button < count && strcmp(shortcuts[button].name, name) != 0)
-            ++button;
-        if (*key_end || *mask_end || button == count || seen[button] ||
-            key < 0 || key > KEY_MAX || (key >= BTN_MISC && key <= BTN_TASK) ||
-            modifiers < 0 || modifiers >= (1 << MODIFIER_COUNT) ||
-            (key == 0 && modifiers != 0)) {
-            valid = false;
-            break;
-        }
-        shortcuts[button].key = (unsigned int)key;
-        shortcuts[button].modifiers = (unsigned int)modifiers;
-        seen[button] = true;
-    }
-    if (ferror(file))
-        valid = false;
-    if (!valid)
-        fprintf(stderr, "%s:%u: invalid or duplicate configuration entry.\n",
-                path, number);
-    else if (pen->pressure_min >= pen->pressure_max) {
-        fprintf(stderr, "%s: pressure-min must be less than pressure-max.\n", path);
-        valid = false;
-    }
-    fclose(file);
-    return valid;
-}
 
 static bool setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count)
 {
@@ -510,7 +397,7 @@ static int run_driver(int source, const char *config)
     struct pen_settings settings = {
         .swap_axes = 1, .invert_x = 1, .pressure_max = PEN_PRESSURE_MAX,
     };
-    if (!load_config(config, &settings, shortcuts, shortcut_count))
+    if (!load_config(config, &settings, shortcuts))
         return 1;
 
     char tablet[256] = {0};
