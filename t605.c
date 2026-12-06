@@ -243,26 +243,27 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
                 return 1;
             continue;
         }
-        if (size != 8 || report[0] != 0x05)
+        struct tablet_pen_report pen;
+        if (!tablet_decode_pen_report(report, (size_t)size, &pen) || pen.has_tilt)
             continue;
 
-        bool proximity = (report[1] & 0x40) != 0;
-        bool tip = proximity && (report[1] & 1) != 0;
-        unsigned int buttons = proximity ? report[1] & 6u : 0;
+        bool proximity = pen.proximity;
+        bool tip = proximity && pen.tip;
+        unsigned int buttons = proximity ? pen.barrel_buttons : 0;
         if (buttons != pen_buttons) {
             pen_buttons = buttons;
             if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
                 return 1;
         }
-        int raw_x = (int)limited(tablet_read_le16(report + 2), PEN_COORDINATE_MAX);
-        int raw_y = (int)limited(tablet_read_le16(report + 4), PEN_COORDINATE_MAX);
+        int raw_x = (int)limited(pen.x, PEN_COORDINATE_MAX);
+        int raw_y = (int)limited(pen.y, PEN_COORDINATE_MAX);
         int x = settings->swap_axes ? raw_y : raw_x;
         int y = settings->swap_axes ? raw_x : raw_y;
         if (settings->invert_x)
             x = PEN_COORDINATE_MAX - x;
         if (settings->invert_y)
             y = PEN_COORDINATE_MAX - y;
-        int pressure = tip ? (int)limited(tablet_read_le16(report + 6), (unsigned int)settings->pressure_max) : 0;
+        int pressure = tip ? (int)limited(pen.pressure, (unsigned int)settings->pressure_max) : 0;
         pressure = pressure <= settings->pressure_min ? 0 :
                    (pressure - settings->pressure_min) * PEN_PRESSURE_MAX /
                    (settings->pressure_max - settings->pressure_min);

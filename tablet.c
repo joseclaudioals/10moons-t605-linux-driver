@@ -112,6 +112,35 @@ bool tablet_get_parent_path(int fd, char tablet[static TABLET_PHYSICAL_PATH_SIZE
     return true;
 }
 
+static unsigned int read_le16(const unsigned char *bytes)
+{
+    return bytes[0] | ((unsigned int)bytes[1] << 8);
+}
+
+bool tablet_decode_pen_report(const unsigned char *report, size_t size,
+                              struct tablet_pen_report *pen)
+{
+    bool full = size == 10 && report[0] == 0x09;
+    bool compact = size == 8 && report[0] == 0x05;
+    if (!full && !compact)
+        return false;
+
+    *pen = (struct tablet_pen_report){
+        .x = read_le16(report + 2),
+        .y = read_le16(report + 4),
+        .pressure = read_le16(report + 6),
+        .barrel_buttons = report[1] & (TABLET_BARREL_1 | TABLET_BARREL_2),
+        .proximity = (report[1] & 0x40) != 0,
+        .tip = (report[1] & 1) != 0,
+        .has_tilt = full,
+    };
+    if (full) {
+        pen->tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
+        pen->tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
+    }
+    return true;
+}
+
 int tablet_capture(int fd, enum capture_mode mode)
 {
     unsigned char report[4096];
@@ -126,8 +155,6 @@ int tablet_capture(int fd, enum capture_mode mode)
         }
         if (size == 0) return 0;
 
-        bool full = size == 10 && report[0] == 0x09;
-        bool compact = size == 8 && report[0] == 0x05;
         if (mode != CAPTURE_PEN) {
             /* Interface 2 describes vendor, keyboard and consumer reports. */
             if (mode == CAPTURE_BUTTONS &&
@@ -137,18 +164,15 @@ int tablet_capture(int fd, enum capture_mode mode)
             for (ssize_t i = 1; i < size; ++i)
                 printf("%s%02x", i == 1 ? "" : " ", report[i]);
         } else {
-            if (!full && !compact)
+            struct tablet_pen_report pen;
+            if (!tablet_decode_pen_report(report, (size_t)size, &pen))
                 continue;
             printf("id=%02x x=%u y=%u pressure=%u proximity=%u tip=%u barrel1=%u barrel2=%u",
-                   report[0], tablet_read_le16(report + 2), tablet_read_le16(report + 4),
-                   tablet_read_le16(report + 6),
-                   (report[1] >> 6) & 1u, report[1] & 1u,
-                   (report[1] >> 1) & 1u, (report[1] >> 2) & 1u);
-            if (full) {
-                int tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
-                int tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
-                printf(" tilt_x=%d tilt_y=%d", tilt_x, tilt_y);
-            }
+                   report[0], pen.x, pen.y, pen.pressure, (unsigned int)pen.proximity,
+                   (unsigned int)pen.tip, (unsigned int)((pen.barrel_buttons & TABLET_BARREL_1) != 0),
+                   (unsigned int)((pen.barrel_buttons & TABLET_BARREL_2) != 0));
+            if (pen.has_tilt)
+                printf(" tilt_x=%d tilt_y=%d", pen.tilt_x, pen.tilt_y);
         }
 
         putchar('\n');
