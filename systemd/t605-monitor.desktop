@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=T605 display mapping
+Exec=/usr/bin/python3 /usr/local/lib/t605/t605_monitor.py
+Terminal=false
+NoDisplay=true

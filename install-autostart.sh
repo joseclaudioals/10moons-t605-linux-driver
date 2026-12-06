@@ -19,6 +19,8 @@ if [[ ! -x t605 ]]; then
 fi
 
 install -D -m 0755 t605 /usr/local/bin/t605
+install -D -m 0644 t605_monitor.py /usr/local/lib/t605/t605_monitor.py
+install -D -m 0644 systemd/t605-monitor.desktop /etc/xdg/autostart/t605-monitor.desktop
 install -D -m 0644 systemd/t605@.service /etc/systemd/system/t605@.service
 install -D -m 0644 systemd/70-t605.rules /etc/udev/rules.d/70-t605.rules
 install -D -m 0644 systemd/t605.conf /etc/modules-load.d/t605.conf

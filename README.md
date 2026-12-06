@@ -1,67 +1,110 @@
-# T605 Linux tablet support
+# T605 Linux graphics tablet driver
 
-The SZ PING-IT T605 (`08f2:6811`) advertises two USB HID pen reports. Linux
-`hid-generic` creates input devices for both. The C driver reads interface 2 and publishes
-a separate virtual pen with X and Y swapped.
+A userspace driver for the SZ PING-IT T605 graphics tablet (USB `08f2:6811`).
+It creates **T605 Virtual Pen** for position, hover, and pressure, and
+**T605 Virtual Shortcuts** for the six tablet buttons and two pen buttons.
+The GTK editor configures shortcuts, axes, and pressure, and shows live
+pressure and monitor selection.
 
-The earlier `enable-full-area` command used a feature-report sequence from a
-related 10moons tablet. It stopped pen movement on this T605, so the command
-now exits without contacting the tablet. If the pen stopped after the mode
-switch, unplug and reconnect the tablet before capturing.
+## 1. Install prerequisites and build
 
-## Run the driver
+These commands are for Linux Mint and other Debian-based desktops. USB
+autostart uses systemd and udev. The monitor selector requires an X11 session.
 
-With the tablet connected in its default mode, run these commands from the
-project directory in your desktop terminal.
+```sh
+sudo apt install build-essential python3-gi python3-gi-cairo gir1.2-gtk-3.0 xinput x11-xserver-utils
+```
+
+Open a terminal in the repository directory and build:
 
 ```sh
 make
+```
+
+If `make` says “Nothing to be done for 'all'” or “Nada a ser feito para 'all'”,
+the binary is already up to date.
+
+## 2. Install USB autostart
+
+From the same directory, run:
+
+```sh
+touch settings.conf
+sudo bash install-autostart.sh "$PWD/settings.conf"
+```
+
+The installer copies the driver and desktop helper into `/usr/local`,
+installs the systemd and udev configuration, and loads `uinput`. The
+service keeps using the configuration file at the path you passed to the
+installer. Keep that file in place or rerun the installer with its new path.
+
+Stop any manually started copy of the driver with Ctrl+C, then disconnect
+and reconnect the tablet. The service starts when the tablet is plugged in
+and stops when it is unplugged. Check the service with:
+
+```sh
+systemctl list-units 't605@*.service'
+```
+
+After updating the source, rerun `make` and the installer, then reconnect
+the tablet so the service uses the new binary. Sign out and back in after
+installing the desktop helper if you want monitor mapping to work while
+the GUI is closed.
+
+### Run manually for testing
+
+If you haven't installed autostart, or have stopped its service, you can run
+the driver in the foreground:
+
+```sh
+sudo modprobe uinput
 sudo ./t605 run
 ```
 
-The driver uses `/dev/uinput` to publish **T605 Virtual Pen** with absolute
-position, hover, pressure, and pen button events. While running, it grabs the
-tablet's existing pointer event devices so the desktop receives a single
-pen stream. Press Ctrl+C to release the grab and remove the virtual pen.
-If `/dev/uinput` is missing on the host, run `sudo modprobe uinput` and retry.
+Press Ctrl+C to stop it. Run only one driver instance per tablet. The
+driver reads `settings.conf` from the current directory by default. To
+use a different file, run `sudo ./t605 run --config /path/to/settings.conf`.
 
-Test a horizontal stroke, a vertical stroke, and pressure in your drawing app.
-The landscape mapping swaps the axes and reverses the horizontal direction.
+## 3. Configure the driver
 
-## Configure tablet and pen buttons
+Open the editor from the repository directory as your regular desktop user:
 
-By default, the driver emits the same six shortcuts captured from this tablet.
-To customize them, create a text file such as `settings.conf` with one line
-per button you want to change. Each line contains the button position, a
-Linux input key code, and a modifier mask. Omitted buttons keep their defaults.
-
-```text
-# button        key-code  modifier-mask
-top-left        44        1   # Ctrl+Z
-top-right       44        3   # Ctrl+Shift+Z
-middle-left     26        0   # Left bracket
-middle-right    27        0   # Right bracket
-bottom-left     15        0   # Tab
-bottom-right    57        0   # Space
-pen-1           44        1   # Ctrl+Z
-pen-2           44        3   # Ctrl+Shift+Z
+```sh
+/usr/bin/python3 t605_gui.py
 ```
 
-Key codes are listed in `/usr/include/linux/input-event-codes.h`. 
+If you gave the installer a different configuration file, pass that same
+path to the editor with `/usr/bin/python3 t605_gui.py /path/to/settings.conf`.
 
-Run with:
-```sh
-sudo ./t605 run --shortcuts settings.conf
-```      
+- **Buttons** assigns a key and any combination of Ctrl, Shift, Alt, and
+  Super to each tablet or pen button. Key code `0` disables a tablet button
+  or restores a pen button's normal stylus action. Clear its modifiers when
+  using `0`.
+- **Axes and pressure** lets you swap axes, invert either direction, and set
+  the pressure range. The landscape defaults swap X and Y and invert
+  horizontal movement. Raise the pressure minimum to ignore light pressure,
+  or lower the maximum to reach full pressure with less force.
 
-The driver loads the file when it starts. Restart it after editing the file.
-It sends the configured key presses and releases through **T605 Virtual
-Shortcuts**.
+Click **Save**. Reconnect the tablet to reload the settings with autostart,
+or stop and relaunch a manually started driver.
 
-## Adjust axes and pressure
+### Edit the configuration by hand
 
-You can put these settings in the same file as the button shortcuts. The
-values shown here are the defaults.
+The bundled [settings.conf](settings.conf) is an editable example. Button
+rows contain the physical button name, a Linux input key code, and a modifier
+mask. The six tablet names run from `top-left` and `top-right` through
+`middle-left`, `middle-right`, `bottom-left`, and `bottom-right`. The two pen
+buttons are `pen-1` and `pen-2`.
+
+Linux key codes are listed in `/usr/include/linux/input-event-codes.h`. Add
+the mask values for the modifiers you want: Ctrl (`1`), Shift (`2`), Alt
+(`4`), and Super (`8`). For example, `pen-1 44 1` assigns Ctrl+Z, and
+`pen-2 44 3` assigns Ctrl+Shift+Z. To set no modifiers, use mask `0`.
+
+The axis switches accept `0` or `1`. Direction changes apply after the
+axis swap. Pressure limits must be in the range `0` to `2047`, with the
+minimum below the maximum. The driver scales the interval linearly to
+the full output range. These are the built-in axis and pressure defaults:
 
 ```text
 swap-axes    1
@@ -71,101 +114,50 @@ pressure-min 0
 pressure-max 2047
 ```
 
-Use `0` or `1` for axis settings. Direction changes apply after the axis
-swap. Pressure is scaled linearly between the two limits. Raise the minimum
-to ignore light pressure, or lower the maximum to reach full output with
-less force. The minimum must be smaller than the maximum.
+## 4. Check pressure and choose a monitor
+
+With the driver running, open **Live pressure** to see the last eight
+seconds of pressure sent to drawing apps, including pressure scaling.
+To test, draw a stroke with light-to-firm pressure. If the graph reports
+an access error, rerun the installer to update the virtual-pen access rule
+and reconnect the tablet.
+
+On X11, open **Display**. The editor lists active monitors by connector
+and geometry. Choose a monitor, or **All displays**, then click **Apply
+and save display**. The setting applies immediately to **T605 Virtual
+Pen**, independently of the button and axis settings. When the selected
+monitor disconnects, the pen uses all displays until that monitor returns.
+
+The display choice is saved per desktop user in `~/.config/t605/monitor`
+(or under `XDG_CONFIG_HOME`). The installed desktop helper restores it
+after login and when the tablet or display reconnects.
+
+## Troubleshooting
+
+- **The tablet does not start on plug-in.** Reconnect it after installation.
+  Check `systemctl list-units 't605@*.service'` and inspect the logs with
+  `sudo journalctl -b -u 't605@*.service'`.
+- **The pen moves on the wrong axis.** Check the settings in **Axes and
+  pressure**, save, and reconnect the tablet. The **Display** tab controls
+  which screen receives the pen, while the axis settings control direction.
+- **The virtual pen is missing while testing manually.** Run the driver in
+  the desktop terminal on the computer with the tablet attached. Check that
+  `/dev/uinput` and the tablet's `/dev/hidraw*` nodes are available.
+- **Pen input stopped after using an older build's full-area command.**
+  Reconnect the tablet to restore its default mode. Current builds use
+  the tablet's default mode for normal operation.
+
+### Capture reports for debugging
+
+Run these from a desktop terminal. Press Ctrl+C to finish each capture.
 
 ```sh
-sudo ./t605 run --config settings.conf
-```
-
-The `--shortcuts` option also accepts these settings.
-
-## Open the settings editor
-
-The GTK 3 editor uses Python 3 and PyGObject. On Linux Mint, the packages
-are `python3-gi`, `python3-gi-cairo`, and `gir1.2-gtk-3.0`. Launch the editor from your desktop
-terminal without `sudo`.
-
-```sh
-/usr/bin/python3 t605_gui.py
-```
-
-Use **Buttons** to assign a key and modifiers to any tablet or pen button.
-Use **Axes and pressure** to change the coordinate directions or pressure
-limits. Choose **Save** to write `settings.conf` in the current directory.
-Restart `sudo ./t605 run` from that directory to apply the saved changes.
-If the file is missing, both the editor and driver start with the defaults.
-
-To use a different file, pass its path to the editor and use the same path
-with `sudo ./t605 run --config FILE`.
-
-## View live pen pressure
-
-Open **Live pressure** in the editor while the driver is running. The
-graph shows the pressure delivered to drawing apps over the last eight
-seconds, including the pressure scaling loaded by the driver.
-
-The autostart installer also installs the udev rule that grants the active
-desktop session access to the virtual pen. If you installed an older
-version, rerun the installer and reconnect the tablet. Open the editor
-as your regular desktop user.
-
-## Start automatically when the tablet is plugged in
-
-On a systemd desktop, install the driver and its udev rule once:
-
-```sh
-make
-touch settings.conf
-sudo bash install-autostart.sh "$PWD/settings.conf"
-```
-
-Stop any manually running driver and reconnect the tablet. The udev rule
-starts one service for the T605 pen interface. Unplugging the tablet stops
-the service and removes the virtual input devices. The service reads the
-configuration file you passed to the installer, so you can keep editing it
-in the GUI. Reconnect the tablet after saving to apply your changes.
-
-To check whether the driver started, run:
-
-```sh
-systemctl list-units 't605@*.service'
-journalctl -b -u 't605@*.service'
-```
-
-## Capture pen input
-
-From the project directory in your desktop terminal, run:
-
-```sh
-make
 sudo ./t605 capture > t605-pen.log
+sudo ./t605 capture-buttons > t605-buttons.log
+sudo ./t605 capture-raw > t605-raw.log
 ```
 
-This discovers USB HID interface 2 automatically. Hover and move the pen
-right across the tablet, then down. Try all four corners and make a short
-stroke with light to firm pressure. Press Ctrl+C to end the capture.
-
-To capture either interface explicitly, find its current node:
-
-```sh
-for device in /sys/bus/hid/devices/*:08F2:6811.*; do
-    [ -d "$device" ] || continue
-    sed -n '/^HID_PHYS=/p' "$device/uevent"
-    ls "$device/hidraw"
-done
-```
-
-Pass the displayed node to `sudo ./t605 capture /dev/hidrawN`, replacing
-`N` with the number for the interface. A sandbox can expose the tablet in
-`/sys` while hiding the device files in `/dev`.
-
-The descriptors declare report `09` on interface 1 with X/Y up to 32767,
-pressure up to 2047, and tilt. Report `05` on interface 2 declares X/Y up
-to 4096 and pressure up to 2047. The
-[T605-specific userspace driver](https://github.com/ghostemeow/10moons-driver-t605)
-reads interface 2 and publishes a virtual pen with axis remapping. A capture
-from this tablet in its default mode can confirm how much of the physical
-surface yields coordinates and which axes need remapping.
+`capture` decodes pen position and pressure. `capture-buttons` records
+keyboard, consumer, and vendor button reports. `capture-raw` records every
+report from the selected HID interface. These commands discover the pen
+interface automatically, or accept an explicit `/dev/hidrawN` argument.

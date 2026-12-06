@@ -11,6 +11,8 @@ import struct
 import tempfile
 import time
 
+from t605_monitor import ALL_DISPLAYS, MonitorMapping, preference_path, read_preference
+
 
 BUTTONS = {
     "top-left": (74, 1),
@@ -237,6 +239,69 @@ def key_labels():
     return labels
 
 
+def display_selector(Gtk, GLib, tabs):
+    page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
+    tabs.append_page(page, Gtk.Label(label="Display"))
+    page.pack_start(Gtk.Label(label="Map pen to", xalign=0), False, False, 0)
+    chooser = Gtk.ComboBoxText()
+    page.pack_start(chooser, False, False, 0)
+    status = Gtk.Label(xalign=0)
+    status.set_line_wrap(True)
+    page.pack_start(status, False, False, 0)
+    apply = Gtk.Button(label="Apply and save display")
+    apply.set_halign(Gtk.Align.START)
+    page.pack_start(apply, False, False, 0)
+
+    path = preference_path()
+    mapping = MonitorMapping()
+    try:
+        preference = read_preference(path)
+        save_error = None
+    except (OSError, UnicodeError) as error:
+        preference = None
+        save_error = str(error)
+    shown = None
+
+    def refresh():
+        nonlocal shown
+        displays, message = mapping.refresh(preference)
+        if shown != (displays, preference):
+            previous = chooser.get_active_id() or preference or ALL_DISPLAYS
+            chooser.remove_all()
+            chooser.append(ALL_DISPLAYS, "All displays")
+            for display in displays:
+                chooser.append(display.name, f"{display.name} ({display.geometry})")
+            if preference not in (None, ALL_DISPLAYS) and all(d.name != preference for d in displays):
+                chooser.append(preference, f"{preference} (disconnected)")
+            if not chooser.set_active_id(previous):
+                chooser.set_active_id(ALL_DISPLAYS)
+            shown = displays, preference
+        chooser.set_sensitive(bool(displays))
+        apply.set_sensitive(bool(displays))
+        status.set_text(save_error or message)
+        return True
+
+    def on_apply(_button):
+        nonlocal preference, save_error
+        choice = chooser.get_active_id()
+        if choice is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            save_config(path, choice + "\n")
+        except OSError as error:
+            save_error = str(error)
+        else:
+            preference = choice
+            save_error = None
+        refresh()
+
+    apply.connect("clicked", on_apply)
+    refresh()
+    timer = GLib.timeout_add_seconds(2, refresh)
+    page.connect("destroy", lambda _widget: GLib.source_remove(timer))
+
+
 def show_editor(Gtk, GLib, path):
     window = Gtk.Window(title="T605 Settings")
     window.set_default_size(660, 580)
@@ -289,6 +354,7 @@ def show_editor(Gtk, GLib, path):
 
     pressure_monitor = PressureMonitor(Gtk, GLib)
     tabs.append_page(pressure_monitor.page, Gtk.Label(label="Live pressure"))
+    display_selector(Gtk, GLib, tabs)
 
     footer = Gtk.Box(spacing=8)
     layout.pack_end(footer, False, False, 0)
