@@ -15,7 +15,7 @@ enum { PEN_COORDINATE_MAX = 4096 };
 
 static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
 
-static int capture(int fd){
+static int capture(int fd, bool buttons_only){
     unsigned char report[4096];
 
     for (;;) {
@@ -30,18 +30,25 @@ static int capture(int fd){
 
         bool full = size == 10 && report[0] == 0x09;
         bool compact = size == 8 && report[0] == 0x05;
-        if (!full && !compact)
-            continue;
-
-        printf("id=%02x x=%u y=%u pressure=%u proximity=%u tip=%u barrel1=%u barrel2=%u",
-               report[0], le16(report + 2), le16(report + 4), le16(report + 6),
-               (report[1] >> 6) & 1u, report[1] & 1u,
-               (report[1] >> 1) & 1u, (report[1] >> 2) & 1u);
-        
-        if (full) {
-            int tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
-            int tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
-            printf(" tilt_x=%d tilt_y=%d", tilt_x, tilt_y);
+        if (buttons_only) {
+            /* Interface 2 describes vendor, keyboard and consumer reports. */
+            if (report[0] != 0x01 && report[0] != 0x02 && report[0] != 0x04)
+                continue;
+            printf("id=%02x bytes=", report[0]);
+            for (ssize_t i = 1; i < size; ++i)
+                printf("%s%02x", i == 1 ? "" : " ", report[i]);
+        } else {
+            if (!full && !compact)
+                continue;
+            printf("id=%02x x=%u y=%u pressure=%u proximity=%u tip=%u barrel1=%u barrel2=%u",
+                   report[0], le16(report + 2), le16(report + 4), le16(report + 6),
+                   (report[1] >> 6) & 1u, report[1] & 1u,
+                   (report[1] >> 1) & 1u, (report[1] >> 2) & 1u);
+            if (full) {
+                int tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
+                int tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
+                printf(" tilt_x=%d tilt_y=%d", tilt_x, tilt_y);
+            }
         }
 
         putchar('\n');
@@ -99,8 +106,8 @@ static bool find_interface2(char *node, size_t size)
     return false;
 }
 
-/* Keep the physical pointer devices quiet while the virtual pen is active. */
-static bool grab_pointers(const glob_t *paths, const char *tablet, int *grabs,
+/* Suppress duplicate pen and shortcut events from this tablet. */
+static bool grab_tablet_inputs(const glob_t *paths, const char *tablet, int *grabs,
                           size_t *count)
 {
     for (size_t i = 0; i < paths->gl_pathc; ++i) {
@@ -150,7 +157,11 @@ static bool grab_pointers(const glob_t *paths, const char *tablet, int *grabs,
         bool pointer = absolute ||
                        (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relative)), &relative) >= 0 &&
                         (relative & 3u) == 3u);
-        if (!pointer) {
+        unsigned long events = 0;
+        bool shortcut_input = strcmp(interface, "/input2") == 0 &&
+                              ioctl(fd, EVIOCGBIT(0, sizeof(events)), &events) >= 0 &&
+                              (events & (1ul << EV_KEY));
+        if (!pointer && !shortcut_input) {
             close(fd);
             continue;
         }
@@ -197,8 +208,155 @@ static unsigned int limited(unsigned int value, unsigned int max)
     return value > max ? max : value;
 }
 
-static int relay_pen(int source, int output)
+struct shortcut {
+    const char *name;
+    unsigned char usage;
+    unsigned int key;
+    unsigned int modifiers;
+};
+
+static const unsigned int modifier_keys[] = {
+    KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
+};
+enum { MODIFIER_COUNT = sizeof(modifier_keys) / sizeof(modifier_keys[0]) };
+
+static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t count)
 {
+    if (path == NULL)
+        return true;
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        perror(path);
+        return false;
+    }
+
+    char line[256];
+    unsigned int number = 0;
+    bool seen[6] = {0};
+    bool valid = true;
+    while (fgets(line, sizeof(line), file) != NULL) {
+        ++number;
+        char *comment = strchr(line, '#');
+        if (comment != NULL)
+            *comment = '\0';
+        char name[32], key_text[32], mask_text[32], extra;
+        int fields = sscanf(line, "%31s %31s %31s %c", name, key_text, mask_text, &extra);
+        if (fields == EOF)
+            continue;
+        if (fields != 3) {
+            valid = false;
+            break;
+        }
+        char *key_end, *mask_end;
+        long key = strtol(key_text, &key_end, 10);
+        long modifiers = strtol(mask_text, &mask_end, 10);
+
+        size_t button = 0;
+        while (button < count && strcmp(shortcuts[button].name, name) != 0)
+            ++button;
+        if (*key_end || *mask_end || button == count || seen[button] ||
+            key < 0 || key > KEY_MAX || (key >= BTN_MISC && key <= BTN_TASK) ||
+            modifiers < 0 || modifiers >= (1 << MODIFIER_COUNT) ||
+            (key == 0 && modifiers != 0)) {
+            valid = false;
+            break;
+        }
+        shortcuts[button].key = key;
+        shortcuts[button].modifiers = modifiers;
+        seen[button] = true;
+    }
+    if (ferror(file))
+        valid = false;
+    if (!valid)
+        fprintf(stderr, "%s:%u: expected a unique button name, key code and modifier mask.\n",
+                path, number);
+    fclose(file);
+    return valid;
+}
+
+static bool setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count)
+{
+    struct uinput_setup device = {
+        .id = {.bustype = BUS_VIRTUAL, .version = 1},
+        .name = "T605 Virtual Shortcuts",
+    };
+    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0)
+        return false;
+    for (unsigned int key = KEY_ESC; key <= KEY_SPACE; ++key) {
+        if (ioctl(fd, UI_SET_KEYBIT, key) < 0)
+            return false;
+    }
+    for (size_t i = 0; i < MODIFIER_COUNT; ++i) {
+        if (ioctl(fd, UI_SET_KEYBIT, modifier_keys[i]) < 0)
+            return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (shortcuts[i].key != 0 && ioctl(fd, UI_SET_KEYBIT, shortcuts[i].key) < 0)
+            return false;
+    }
+    return ioctl(fd, UI_DEV_SETUP, &device) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
+}
+
+static bool write_events(int fd, const struct input_event *events, size_t count)
+{
+    size_t bytes = count * sizeof(*events);
+    ssize_t written;
+    do {
+        written = write(fd, events, bytes);
+    } while (written < 0 && errno == EINTR);
+    if (written == (ssize_t)bytes)
+        return true;
+    if (written < 0)
+        perror("write virtual input");
+    else
+        fputs("Short write to virtual input.\n", stderr);
+    return false;
+}
+
+static bool relay_shortcuts(int fd, const unsigned char *usages,
+                            const struct shortcut *shortcuts, size_t count,
+                            bool *pressed)
+{
+    bool next[KEY_CNT] = {0};
+    for (size_t i = 0; i < count; ++i) {
+        if (shortcuts[i].key == 0 || memchr(usages, shortcuts[i].usage, 5) == NULL)
+            continue;
+        next[shortcuts[i].key] = true;
+        for (size_t j = 0; j < MODIFIER_COUNT; ++j) {
+            if (shortcuts[i].modifiers & (1u << j))
+                next[modifier_keys[j]] = true;
+        }
+    }
+
+    struct input_event events[KEY_CNT + 1];
+    size_t emitted = 0;
+    /* Release keys before modifiers and press modifiers before keys. */
+    for (int phase = 0; phase < 4; ++phase) {
+        bool press = phase >= 2;
+        bool modifier_phase = phase == 1 || phase == 2;
+        for (unsigned int key = 1; key < KEY_CNT; ++key) {
+            if (pressed[key] == next[key] || next[key] != press)
+                continue;
+            bool modifier = false;
+            for (size_t j = 0; j < MODIFIER_COUNT; ++j)
+                modifier |= key == modifier_keys[j];
+            if (modifier == modifier_phase)
+                events[emitted++] = (struct input_event){.type = EV_KEY, .code = key, .value = press};
+        }
+    }
+    if (emitted == 0)
+        return true;
+    events[emitted++] = (struct input_event){.type = EV_SYN, .code = SYN_REPORT};
+    if (!write_events(fd, events, emitted))
+        return false;
+    memcpy(pressed, next, sizeof(next));
+    return true;
+}
+
+static int relay_pen(int source, int output, int keyboard,
+                     const struct shortcut *shortcuts, size_t count)
+{
+    bool pressed[KEY_CNT] = {0};
     unsigned char report[4096];
     for (;;) {
         ssize_t size = read(source, report, sizeof(report));
@@ -209,6 +367,11 @@ static int relay_pen(int source, int output)
         if (size < 0) {
             perror("read T605 pen");
             return 1;
+        }
+        if (size == 8 && report[0] == 0x02) {
+            if (!relay_shortcuts(keyboard, report + 3, shortcuts, count, pressed))
+                return 1;
+            continue;
         }
         if (size != 8 || report[0] != 0x05)
             continue;
@@ -228,22 +391,25 @@ static int relay_pen(int source, int output)
             {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
             {.type = EV_SYN, .code = SYN_REPORT},
         };
-        ssize_t written;
-        do {
-            written = write(output, events, sizeof(events));
-        } while (written < 0 && errno == EINTR);
-        if (written != (ssize_t)sizeof(events)) {
-            if (written < 0)
-                perror("write virtual pen");
-            else
-                fputs("Short write to virtual pen.\n", stderr);
+        if (!write_events(output, events, sizeof(events) / sizeof(events[0])))
             return 1;
-        }
     }
 }
 
-static int run_driver(int source)
+static int run_driver(int source, const char *config)
 {
+    struct shortcut shortcuts[] = {
+        {"top-left",     0x56, KEY_KPMINUS, 1},
+        {"top-right",    0x57, KEY_KPPLUS,  1},
+        {"middle-left",  0x2f, KEY_LEFTBRACE,  0},
+        {"middle-right", 0x30, KEY_RIGHTBRACE, 0},
+        {"bottom-left",  0x2b, KEY_TAB,   0},
+        {"bottom-right", 0x2c, KEY_SPACE, 0},
+    };
+    size_t shortcut_count = sizeof(shortcuts) / sizeof(shortcuts[0]);
+    if (!load_shortcuts(config, shortcuts, shortcut_count))
+        return 1;
+
     char tablet[256] = {0};
     if (ioctl(source, HIDIOCGRAWPHYS(sizeof(tablet) - 1), tablet) < 0) {
         perror("read HID physical path");
@@ -261,6 +427,12 @@ static int run_driver(int source)
         perror("/dev/uinput");
         return 1;
     }
+    int keyboard = open("/dev/uinput", O_WRONLY);
+    if (keyboard < 0) {
+        perror("/dev/uinput for shortcuts");
+        close(output);
+        return 1;
+    }
     glob_t paths = {0};
     int status = glob("/sys/class/input/event*/device/phys", 0, NULL, &paths);
     int *grabs = status == 0 ? calloc(paths.gl_pathc, sizeof(*grabs)) : NULL;
@@ -269,28 +441,33 @@ static int run_driver(int source)
         fputs("Could not enumerate physical input devices.\n", stderr);
     } else if (!setup_pen(output)) {
         perror("create virtual pen");
+    } else if (!setup_shortcuts(keyboard, shortcuts, shortcut_count)) {
+        perror("create virtual shortcuts");
     } else {
         size_t count = 0;
-        if (grab_pointers(&paths, tablet, grabs, &count)) {
+        if (grab_tablet_inputs(&paths, tablet, grabs, &count)) {
             puts("T605 virtual pen active with landscape mapping. Press Ctrl+C to stop.");
             fflush(stdout);
-            result = relay_pen(source, output);
+            result = relay_pen(source, output, keyboard, shortcuts, shortcut_count);
         } else {
-            fputs("Could not grab the T605 physical pointer.\n", stderr);
+            fputs("Could not grab the T605 physical input devices.\n", stderr);
         }
+        ioctl(keyboard, UI_DEV_DESTROY);
         ioctl(output, UI_DEV_DESTROY);
         while (count > 0)
             close(grabs[--count]);
     }
     free(grabs);
     globfree(&paths);
+    close(keyboard);
     close(output);
     return result;
 }
 
 static void usage(FILE *stream, const char *program)
 {
-    fprintf(stream, "Usage: %s {run|capture} [/dev/hidrawN]\n", program);
+    fprintf(stream, "Usage: %s run [--shortcuts FILE] [/dev/hidrawN]\n"
+                    "       %s {capture|capture-buttons} [/dev/hidrawN]\n", program, program);
 }
 
 int main(int argc, char **argv) {
@@ -304,13 +481,22 @@ int main(int argc, char **argv) {
         return 1;
     }
     bool run = argc >= 2 && strcmp(argv[1], "run") == 0;
-    if (argc < 2 || argc > 3 || (!run && strcmp(argv[1], "capture") != 0)) {
+    bool buttons = argc >= 2 && strcmp(argv[1], "capture-buttons") == 0;
+    const char *config = NULL;
+    int node_arg = 2;
+    if (run && argc >= 4 && strcmp(argv[2], "--shortcuts") == 0) {
+        config = argv[3];
+        node_arg = 4;
+    }
+    if (argc < 2 || argc > node_arg + 1 ||
+        (argc > node_arg && argv[node_arg][0] == '-') ||
+        (!run && !buttons && strcmp(argv[1], "capture") != 0)) {
         usage(stderr, argv[0]);
         return 2;
     }
 
     char detected_node[64];
-    const char *node = argv[2];
+    const char *node = argv[node_arg];
     if (node == NULL) {
         if (!find_interface2(detected_node, sizeof(detected_node)))
             return 1;
@@ -340,7 +526,7 @@ int main(int argc, char **argv) {
     } else if (strstr(name, "[T605]") == NULL) {
         fprintf(stderr, "Expected the T605, found %s.\n", name);
     } else {
-        result = run ? run_driver(fd) : capture(fd);
+        result = run ? run_driver(fd, config) : capture(fd, buttons);
     }
 
     close(fd);
