@@ -11,6 +11,8 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+enum { PEN_COORDINATE_MAX = 4096 };
+
 static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
 
 static int capture(int fd){
@@ -170,8 +172,8 @@ static bool setup_pen(int fd)
     };
     const unsigned int keys[] = {BTN_TOOL_PEN, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2};
     const struct uinput_abs_setup axes[] = {
-        {.code = ABS_X, .absinfo = {.maximum = 4096, .resolution = 52}},
-        {.code = ABS_Y, .absinfo = {.maximum = 4096, .resolution = 77}},
+        {.code = ABS_X, .absinfo = {.maximum = PEN_COORDINATE_MAX, .resolution = 52}},
+        {.code = ABS_Y, .absinfo = {.maximum = PEN_COORDINATE_MAX, .resolution = 77}},
         {.code = ABS_PRESSURE, .absinfo = {.maximum = 2047}},
     };
     if (ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_POINTER) < 0 ||
@@ -213,10 +215,12 @@ static int relay_pen(int source, int output)
 
         bool proximity = (report[1] & 0x40) != 0;
         bool tip = proximity && (report[1] & 1) != 0;
+        unsigned int raw_x = limited(le16(report + 2), PEN_COORDINATE_MAX);
+        unsigned int raw_y = limited(le16(report + 4), PEN_COORDINATE_MAX);
         struct input_event events[] = {
             {.type = EV_KEY, .code = BTN_TOUCH, .value = tip},
-            {.type = EV_ABS, .code = ABS_X, .value = limited(le16(report + 4), 4096)},
-            {.type = EV_ABS, .code = ABS_Y, .value = limited(le16(report + 2), 4096)},
+            {.type = EV_ABS, .code = ABS_X, .value = PEN_COORDINATE_MAX - raw_y},
+            {.type = EV_ABS, .code = ABS_Y, .value = raw_x},
             {.type = EV_ABS, .code = ABS_PRESSURE,
              .value = tip ? limited(le16(report + 6), 2047) : 0},
             {.type = EV_KEY, .code = BTN_STYLUS, .value = proximity && (report[1] & 2)},
@@ -268,7 +272,7 @@ static int run_driver(int source)
     } else {
         size_t count = 0;
         if (grab_pointers(&paths, tablet, grabs, &count)) {
-            puts("T605 virtual pen active with X and Y swapped. Press Ctrl+C to stop.");
+            puts("T605 virtual pen active with landscape mapping. Press Ctrl+C to stop.");
             fflush(stdout);
             result = relay_pen(source, output);
         } else {
