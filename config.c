@@ -9,6 +9,23 @@
 bool load_config(const char *path, struct pen_settings *pen,
                  struct shortcut shortcuts[SHORTCUT_COUNT])
 {
+    static const struct shortcut defaults[SHORTCUT_COUNT] = {
+        {"top-left",     0x56, KEY_KPMINUS, 1},
+        {"top-right",    0x57, KEY_KPPLUS,  1},
+        {"middle-left",  0x2f, KEY_LEFTBRACE,  0},
+        {"middle-right", 0x30, KEY_RIGHTBRACE, 0},
+        {"bottom-left",  0x2b, KEY_TAB,   0},
+        {"bottom-right", 0x2c, KEY_SPACE, 0},
+        [PEN_BUTTON_1] = {"pen-1", 0x1c, 0, 0},
+        [PEN_BUTTON_2] = {"pen-2", 0x1d, 0, 0},
+    };
+    *pen = (struct pen_settings){
+        .swap_axes = 1,
+        .invert_x = 1,
+        .pressure_max = PEN_PRESSURE_MAX,
+    };
+    memcpy(shortcuts, defaults, sizeof(defaults));
+
     bool use_default = path == NULL;
     if (use_default)
         path = "settings.conf";

@@ -22,6 +22,7 @@ struct pen_settings {
     int pressure_max;
 };
 
+/* Initialize both outputs with defaults, then apply any file overrides. */
 bool load_config(const char *path, struct pen_settings *pen,
                  struct shortcut shortcuts[SHORTCUT_COUNT]);
 
