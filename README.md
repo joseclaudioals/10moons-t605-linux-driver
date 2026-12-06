@@ -86,13 +86,17 @@ are `python3-gi` and `gir1.2-gtk-3.0`. Launch the editor from your desktop
 terminal without `sudo`.
 
 ```sh
-/usr/bin/python3 t605_gui.py shortcuts.conf
+/usr/bin/python3 t605_gui.py
 ```
 
 Use **Buttons** to assign a key and modifiers to any tablet or pen button.
 Use **Axes and pressure** to change the coordinate directions or pressure
-limits. Choose **Save**, then restart the driver with that configuration
-file to apply the changes. A new path starts with the driver's defaults.
+limits. Choose **Save** to write `settings.conf` in the current directory.
+Restart `sudo ./t605 run` from that directory to apply the saved changes.
+If the file is missing, both the editor and driver start with the defaults.
+
+To use a different file, pass its path to the editor and use the same path
+with `sudo ./t605 run --config FILE`.
 
 ## Capture pen input
 

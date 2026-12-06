@@ -211,7 +211,7 @@ def show_editor(Gtk, path):
         except (OSError, ValueError) as error:
             status.set_text(str(error))
         else:
-            status.set_text("Saved. Restart the driver with this file to apply changes.")
+            status.set_text(f"Saved to {path.name}. Restart the driver to apply changes.")
 
     save.connect("clicked", on_save)
     window.show_all()
@@ -220,7 +220,7 @@ def show_editor(Gtk, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", nargs="?", type=Path, default=Path("shortcuts.conf"))
+    parser.add_argument("config", nargs="?", type=Path, default=Path("settings.conf"))
     args = parser.parse_args()
     try:
         import gi

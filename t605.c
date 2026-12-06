@@ -238,10 +238,13 @@ enum { MODIFIER_COUNT = sizeof(modifier_keys) / sizeof(modifier_keys[0]) };
 static bool load_config(const char *path, struct pen_settings *pen,
                         struct shortcut *shortcuts, size_t count)
 {
-    if (path == NULL)
-        return true;
+    bool use_default = path == NULL;
+    if (use_default)
+        path = "settings.conf";
     FILE *file = fopen(path, "r");
     if (file == NULL) {
+        if (use_default && errno == ENOENT)
+            return true;
         perror(path);
         return false;
     }
