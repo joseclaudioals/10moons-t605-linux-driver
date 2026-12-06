@@ -3,14 +3,11 @@
 #include "virtual_input.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <linux/input.h>
-#include <linux/uinput.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 static unsigned int limited(unsigned int value, unsigned int max)
@@ -153,35 +150,14 @@ static int run_driver(int source, const char *config)
     if (!tablet_get_parent_path(source, tablet))
         return 1;
 
-    int output = open("/dev/uinput", O_WRONLY);
-    if (output < 0) {
-        perror("/dev/uinput");
+    struct virtual_input input;
+    if (!virtual_input_open(&input, tablet, settings.swap_axes, shortcuts, shortcut_count))
         return 1;
-    }
-    int keyboard = open("/dev/uinput", O_WRONLY);
-    if (keyboard < 0) {
-        perror("/dev/uinput for shortcuts");
-        close(output);
-        return 1;
-    }
-    struct virtual_input_grabs grabs = {0};
-    int result = 1;
-    if (!virtual_input_setup_pen(output, settings.swap_axes)) {
-        perror("create virtual pen");
-    } else if (!virtual_input_setup_shortcuts(keyboard, shortcuts, shortcut_count)) {
-        perror("create virtual shortcuts");
-    } else {
-        if (virtual_input_grab_tablet(tablet, &grabs)) {
-            puts("T605 virtual pen active. Press Ctrl+C to stop.");
-            fflush(stdout);
-            result = relay_pen(source, output, keyboard, &settings, shortcuts, shortcut_count);
-        }
-        ioctl(keyboard, UI_DEV_DESTROY);
-        ioctl(output, UI_DEV_DESTROY);
-        virtual_input_release_grabs(&grabs);
-    }
-    close(keyboard);
-    close(output);
+
+    puts("T605 virtual pen active. Press Ctrl+C to stop.");
+    fflush(stdout);
+    int result = relay_pen(source, input.pen_fd, input.keyboard_fd, &settings, shortcuts, shortcut_count);
+    virtual_input_close(&input);
     return result;
 }
 

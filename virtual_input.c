@@ -10,7 +10,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-bool virtual_input_setup_pen(int fd, bool swap_axes)
+static bool setup_pen(int fd, bool swap_axes)
 {
     struct uinput_setup device = {
         .id = {.bustype = BUS_VIRTUAL, .version = 1},
@@ -44,7 +44,7 @@ const unsigned int virtual_input_modifier_keys[MODIFIER_COUNT] = {
     KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
 };
 
-bool virtual_input_setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count)
+static bool setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count)
 {
     struct uinput_setup device = {
         .id = {.bustype = BUS_VIRTUAL, .version = 1},
@@ -152,7 +152,7 @@ static bool grab_tablet_inputs(const glob_t *paths, const char *tablet,
     return grabs->count > 0;
 }
 
-void virtual_input_release_grabs(struct virtual_input_grabs *grabs)
+static void release_grabs(struct virtual_input_grabs *grabs)
 {
     while (grabs->count > 0)
         close(grabs->fds[--grabs->count]);
@@ -160,7 +160,7 @@ void virtual_input_release_grabs(struct virtual_input_grabs *grabs)
     grabs->fds = NULL;
 }
 
-bool virtual_input_grab_tablet(const char *tablet, struct virtual_input_grabs *grabs)
+static bool grab_tablet(const char *tablet, struct virtual_input_grabs *grabs)
 {
     glob_t paths = {0};
     int status = glob("/sys/class/input/event*/device/phys", 0, NULL, &paths);
@@ -172,9 +172,46 @@ bool virtual_input_grab_tablet(const char *tablet, struct virtual_input_grabs *g
         grabbed = grab_tablet_inputs(&paths, tablet, grabs);
         if (!grabbed) {
             fputs("Could not grab the T605 physical input devices.\n", stderr);
-            virtual_input_release_grabs(grabs);
+            release_grabs(grabs);
         }
     }
     globfree(&paths);
     return grabbed;
+}
+
+void virtual_input_close(struct virtual_input *input)
+{
+    /* Closing uinput descriptors destroys the virtual devices. */
+    if (input->keyboard_fd >= 0)
+        close(input->keyboard_fd);
+    if (input->pen_fd >= 0)
+        close(input->pen_fd);
+    input->keyboard_fd = -1;
+    input->pen_fd = -1;
+    release_grabs(&input->grabs);
+}
+
+bool virtual_input_open(struct virtual_input *input, const char *tablet, bool swap_axes,
+                        const struct shortcut *shortcuts, size_t count)
+{
+    *input = (struct virtual_input){.pen_fd = -1, .keyboard_fd = -1};
+
+    input->pen_fd = open("/dev/uinput", O_WRONLY);
+    if (input->pen_fd < 0) {
+        perror("/dev/uinput");
+        return false;
+    }
+    input->keyboard_fd = open("/dev/uinput", O_WRONLY);
+    if (input->keyboard_fd < 0) {
+        perror("/dev/uinput for shortcuts");
+    } else if (!setup_pen(input->pen_fd, swap_axes)) {
+        perror("create virtual pen");
+    } else if (!setup_shortcuts(input->keyboard_fd, shortcuts, count)) {
+        perror("create virtual shortcuts");
+    } else if (grab_tablet(tablet, &input->grabs)) {
+        return true;
+    }
+
+    virtual_input_close(input);
+    return false;
 }

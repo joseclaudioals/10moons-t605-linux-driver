@@ -10,9 +10,6 @@ enum { PEN_COORDINATE_MAX = 4096 };
 
 extern const unsigned int virtual_input_modifier_keys[MODIFIER_COUNT];
 
-bool virtual_input_setup_pen(int fd, bool swap_axes);
-bool virtual_input_setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count);
-
 bool virtual_input_write(int fd, const struct input_event *events, size_t count);
 
 struct virtual_input_grabs {
@@ -20,8 +17,14 @@ struct virtual_input_grabs {
     size_t count;
 };
 
-/* Pass an empty grab state. Failure releases any partial grabs. */
-bool virtual_input_grab_tablet(const char *tablet, struct virtual_input_grabs *grabs);
-void virtual_input_release_grabs(struct virtual_input_grabs *grabs);
+struct virtual_input {
+    int pen_fd;
+    int keyboard_fd;
+    struct virtual_input_grabs grabs;
+};
+
+bool virtual_input_open(struct virtual_input *input, const char *tablet, bool swap_axes,
+                        const struct shortcut *shortcuts, size_t count);
+void virtual_input_close(struct virtual_input *input);
 
 #endif
