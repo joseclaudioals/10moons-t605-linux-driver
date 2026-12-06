@@ -88,6 +88,32 @@ path to the editor with `/usr/bin/python3 t605_gui.py /path/to/settings.conf`.
 Click **Save**. Reconnect the tablet to reload the settings with autostart,
 or stop and relaunch a manually started driver.
 
+### Create an applications-menu launcher
+
+Create a launcher for your desktop user:
+
+```sh
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+nano "${XDG_DATA_HOME:-$HOME/.local/share}/applications/t605-settings.desktop"
+```
+
+Paste the following entry. Replace both example paths on the `Exec` line
+with the full paths to `t605_gui.py` and the settings file you gave the
+installer. Keep the quotes so paths with spaces work.
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=T605 Settings
+Exec=/usr/bin/python3 "/home/your-user/Projects/T605/t605_gui.py" "/home/your-user/Projects/T605/settings.conf"
+Icon=preferences-system
+Terminal=false
+Categories=Settings;HardwareSettings;
+```
+
+Save and close the file, then search for **T605 Settings** in the
+applications menu. The editor runs as your regular user.
+
 ### Edit the configuration by hand
 
 The bundled [settings.conf](settings.conf) is an editable example. Button

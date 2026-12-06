@@ -97,6 +97,33 @@ Clique em **Save**. Se estiver usando a inicialização automática,
 reconecte a mesa para recarregar a configuração. Se iniciou o driver
 manualmente, encerre-o e execute-o novamente.
 
+### Criar um atalho no menu de aplicativos
+
+Crie um atalho para seu usuário com os comandos abaixo.
+
+```sh
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+nano "${XDG_DATA_HOME:-$HOME/.local/share}/applications/t605-settings.desktop"
+```
+
+Cole o conteúdo abaixo. Na linha `Exec`, substitua os dois caminhos de
+exemplo pelos caminhos completos de `t605_gui.py` e do arquivo de
+configuração que você informou ao instalador. Mantenha as aspas para
+que os caminhos com espaços funcionem.
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=T605 Settings
+Exec=/usr/bin/python3 "/home/your-user/Projects/T605/t605_gui.py" "/home/your-user/Projects/T605/settings.conf"
+Icon=preferences-system
+Terminal=false
+Categories=Settings;HardwareSettings;
+```
+
+Salve e feche o arquivo. Depois, procure por **T605 Settings** no menu
+de aplicativos. O editor é executado com seu usuário normal.
+
 ### Editar a configuração manualmente
 
 O arquivo [settings.conf](settings.conf) incluído no repositório é
