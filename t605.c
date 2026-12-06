@@ -1,9 +1,9 @@
 #include "config.h"
+#include "tablet.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
-#include <linux/hidraw.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <stdbool.h>
@@ -63,53 +63,6 @@ static int capture(int fd, enum capture_mode mode){
             return 1;
         }
     }
-}
-
-static bool find_interface2(char *node, size_t size)
-{
-    glob_t matches = {0};
-    int status = glob("/sys/bus/hid/devices/0003:08F2:6811.*/hidraw/hidraw*", 0,
-                      NULL, &matches);
-    if (status != 0) {
-        fputs("Could not list tablet hidraw interfaces in /sys.\n", stderr);
-        globfree(&matches);
-        return false;
-    }
-
-    size_t found = 0;
-    for (size_t i = 0; i < matches.gl_pathc; ++i) {
-        const char *path = matches.gl_pathv[i];
-        const char *raw = strstr(path, "/hidraw/");
-        char uevent[512];
-        snprintf(uevent, sizeof(uevent), "%.*s/uevent", (int)(raw - path), path);
-        FILE *file = fopen(uevent, "r");
-        if (file == NULL)
-            continue;
-
-        char line[512];
-        bool t605 = false;
-        bool interface2 = false;
-        while (fgets(line, sizeof(line), file) != NULL) {
-            if (strncmp(line, "HID_NAME=", 9) == 0)
-                t605 = strstr(line, "[T605]") != NULL;
-            if (strncmp(line, "HID_PHYS=", 9) == 0) {
-                const char *interface = strrchr(line, '/');
-                interface2 = interface != NULL && strcmp(interface, "/input2\n") == 0;
-            }
-        }
-        fclose(file);
-        if (t605 && interface2) {
-            snprintf(node, size, "/dev/%s", strrchr(path, '/') + 1);
-            ++found;
-        }
-    }
-    globfree(&matches);
-
-    if (found == 1)
-        return true;
-    fputs(found == 0 ? "No T605 interface 2 found in /sys.\n" :
-          "Multiple T605 tablets found. Specify a /dev/hidrawN path.\n", stderr);
-    return false;
 }
 
 /* Suppress duplicate pen and shortcut events from this tablet. */
@@ -389,17 +342,9 @@ static int run_driver(int source, const char *config)
     if (!load_config(config, &settings, shortcuts))
         return 1;
 
-    char tablet[256] = {0};
-    if (ioctl(source, HIDIOCGRAWPHYS(sizeof(tablet) - 1), tablet) < 0) {
-        perror("read HID physical path");
+    char tablet[TABLET_PHYSICAL_PATH_SIZE];
+    if (!tablet_get_parent_path(source, tablet))
         return 1;
-    }
-    char *interface = strrchr(tablet, '/');
-    if (interface == NULL || strcmp(interface, "/input2") != 0) {
-        fputs("The driver requires T605 USB interface 2.\n", stderr);
-        return 1;
-    }
-    *interface = '\0';
 
     int output = open("/dev/uinput", O_WRONLY);
     if (output < 0) {
@@ -477,40 +422,11 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    char detected_node[64];
-    const char *node = argv[node_arg];
-    if (node == NULL) {
-        if (!find_interface2(detected_node, sizeof(detected_node)))
-            return 1;
-        node = detected_node;
-    }
-    int fd = open(node, O_RDONLY);
-    if (fd < 0) {
-        int error = errno;
-        perror(node);
-        if (node == detected_node && error == ENOENT)
-            fputs("T605 found in /sys, but its device file is missing. Run from a desktop terminal.\n",
-                  stderr);
+    int fd = tablet_open(argv[node_arg]);
+    if (fd < 0)
         return 1;
-    }
-
-    int result = 1;
-    struct hidraw_devinfo info = {0};
-    char name[256] = {0};
-    
-    if (ioctl(fd, HIDIOCGRAWINFO, &info) < 0) {
-        perror("read HID device information");
-    } else if (info.bustype != BUS_USB || info.vendor != 0x08f2 ||
-               info.product != 0x6811) {
-        fputs("Expected a USB tablet with ID 08f2:6811.\n", stderr);
-    } else if (ioctl(fd, HIDIOCGRAWNAME(sizeof(name) - 1), name) < 0) {
-        perror("read HID device name");
-    } else if (strstr(name, "[T605]") == NULL) {
-        fprintf(stderr, "Expected the T605, found %s.\n", name);
-    } else {
-        enum capture_mode mode = raw ? CAPTURE_RAW : buttons ? CAPTURE_BUTTONS : CAPTURE_PEN;
-        result = run ? run_driver(fd, config) : capture(fd, mode);
-    }
+    enum capture_mode mode = raw ? CAPTURE_RAW : buttons ? CAPTURE_BUTTONS : CAPTURE_PEN;
+    int result = run ? run_driver(fd, config) : capture(fd, mode);
 
     close(fd);
     return result;
