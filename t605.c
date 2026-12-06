@@ -3,8 +3,10 @@
 #include <glob.h>
 #include <linux/hidraw.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -46,40 +48,6 @@ static int capture(int fd){
             return 1;
         }
     }
-}
-
-static int enable_full_area(int fd) {
-    char physical_path[256] = {0};
-    if (ioctl(fd, HIDIOCGRAWPHYS(sizeof(physical_path) - 1), physical_path) < 0) {
-        perror("read HID physical path");
-        return 1;
-    }
-    const char *interface = strrchr(physical_path, '/');
-    if (interface == NULL || strcmp(interface, "/input2") != 0) {
-        fputs("Use the tablet's USB interface 2 for full-area mode.\n", stderr);
-        return 1;
-    }
-
-    /* Feature report 8 sequence documented by DIGImend's 10moons probe. */
-    unsigned char reports[][8] = {
-        {0x08, 0x04, 0x1d, 0x01, 0xff, 0xff, 0x06, 0x2e},
-        {0x08, 0x03, 0x00, 0xff, 0xf0, 0x00, 0xff, 0xf0},
-        {0x08, 0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00},
-        {0x08, 0x03, 0x00, 0xff, 0xf0, 0x00, 0xff, 0xf0},
-    };
-    for (size_t i = 0; i < sizeof(reports) / sizeof(reports[0]); ++i) {
-        int sent = ioctl(fd, HIDIOCSFEATURE(sizeof(reports[i])), reports[i]);
-        if (sent != (int)sizeof(reports[i])) {
-            if (sent < 0)
-                perror("send HID feature report");
-            else
-                fprintf(stderr, "Short HID feature report (%d bytes)\n", sent);
-            fprintf(stderr, "Stopped at report %zu. Reconnect before retrying.\n", i + 1);
-            return 1;
-        }
-    }
-    puts("Feature reports sent. Test the pen across the tablet surface.");
-    return 0;
 }
 
 static bool find_interface2(char *node, size_t size)
@@ -129,10 +97,196 @@ static bool find_interface2(char *node, size_t size)
     return false;
 }
 
+/* Keep the physical pointer devices quiet while the virtual pen is active. */
+static bool grab_pointers(const glob_t *paths, const char *tablet, int *grabs,
+                          size_t *count)
+{
+    for (size_t i = 0; i < paths->gl_pathc; ++i) {
+        const char *path = paths->gl_pathv[i];
+        FILE *file = fopen(path, "r");
+        if (file == NULL)
+            continue;
+        char phys[256];
+        bool read_phys = fgets(phys, sizeof(phys), file) != NULL;
+        fclose(file);
+        if (!read_phys)
+            continue;
+        char *interface = strrchr(phys, '/');
+        if (interface == NULL ||
+            (strcmp(interface, "/input1\n") != 0 &&
+             strcmp(interface, "/input2\n") != 0))
+            continue;
+        *interface = '\0';
+        if (strcmp(phys, tablet) != 0)
+            continue;
+
+        const char *event = path + strlen("/sys/class/input/");
+        const char *end = strchr(event, '/');
+        char node[64];
+        snprintf(node, sizeof(node), "/dev/input/%.*s", (int)(end - event), event);
+        int fd = open(node, O_RDONLY);
+        if (fd < 0) {
+            perror(node);
+            return false;
+        }
+
+        /* Recheck the physical path in case this event number was reused. */
+        char actual[256] = {0};
+        *interface = '/';
+        phys[strcspn(phys, "\n")] = '\0';
+        if (ioctl(fd, EVIOCGPHYS(sizeof(actual) - 1), actual) < 0 ||
+            strcmp(actual, phys) != 0) {
+            fprintf(stderr, "%s changed while opening the tablet.\n", node);
+            close(fd);
+            return false;
+        }
+
+        struct input_absinfo axis;
+        bool absolute = ioctl(fd, EVIOCGABS(ABS_X), &axis) >= 0 &&
+                        ioctl(fd, EVIOCGABS(ABS_Y), &axis) >= 0;
+        unsigned long relative = 0;
+        bool pointer = absolute ||
+                       (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relative)), &relative) >= 0 &&
+                        (relative & 3u) == 3u);
+        if (!pointer) {
+            close(fd);
+            continue;
+        }
+        if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+            perror(node);
+            close(fd);
+            return false;
+        }
+        grabs[(*count)++] = fd;
+    }
+    return *count > 0;
+}
+
+static bool setup_pen(int fd)
+{
+    struct uinput_setup device = {
+        .id = {.bustype = BUS_VIRTUAL, .version = 1},
+        .name = "T605 Virtual Pen",
+    };
+    const unsigned int keys[] = {BTN_TOOL_PEN, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2};
+    const struct uinput_abs_setup axes[] = {
+        {.code = ABS_X, .absinfo = {.maximum = 4096, .resolution = 52}},
+        {.code = ABS_Y, .absinfo = {.maximum = 4096, .resolution = 77}},
+        {.code = ABS_PRESSURE, .absinfo = {.maximum = 2047}},
+    };
+    if (ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_POINTER) < 0 ||
+        ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
+        ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0)
+        return false;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (ioctl(fd, UI_SET_KEYBIT, keys[i]) < 0)
+            return false;
+    }
+    for (size_t i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i) {
+        if (ioctl(fd, UI_SET_ABSBIT, axes[i].code) < 0 ||
+            ioctl(fd, UI_ABS_SETUP, &axes[i]) < 0)
+            return false;
+    }
+    return ioctl(fd, UI_DEV_SETUP, &device) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
+}
+
+static unsigned int limited(unsigned int value, unsigned int max)
+{
+    return value > max ? max : value;
+}
+
+static int relay_pen(int source, int output)
+{
+    unsigned char report[4096];
+    for (;;) {
+        ssize_t size = read(source, report, sizeof(report));
+        if (size < 0 && errno == EINTR)
+            continue;
+        if (size == 0 || (size < 0 && (errno == ENODEV || errno == EIO)))
+            return 0;
+        if (size < 0) {
+            perror("read T605 pen");
+            return 1;
+        }
+        if (size != 8 || report[0] != 0x05)
+            continue;
+
+        bool proximity = (report[1] & 0x40) != 0;
+        bool tip = proximity && (report[1] & 1) != 0;
+        struct input_event events[] = {
+            {.type = EV_KEY, .code = BTN_TOUCH, .value = tip},
+            {.type = EV_ABS, .code = ABS_X, .value = limited(le16(report + 4), 4096)},
+            {.type = EV_ABS, .code = ABS_Y, .value = limited(le16(report + 2), 4096)},
+            {.type = EV_ABS, .code = ABS_PRESSURE,
+             .value = tip ? limited(le16(report + 6), 2047) : 0},
+            {.type = EV_KEY, .code = BTN_STYLUS, .value = proximity && (report[1] & 2)},
+            {.type = EV_KEY, .code = BTN_STYLUS2, .value = proximity && (report[1] & 4)},
+            {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
+            {.type = EV_SYN, .code = SYN_REPORT},
+        };
+        ssize_t written;
+        do {
+            written = write(output, events, sizeof(events));
+        } while (written < 0 && errno == EINTR);
+        if (written != (ssize_t)sizeof(events)) {
+            if (written < 0)
+                perror("write virtual pen");
+            else
+                fputs("Short write to virtual pen.\n", stderr);
+            return 1;
+        }
+    }
+}
+
+static int run_driver(int source)
+{
+    char tablet[256] = {0};
+    if (ioctl(source, HIDIOCGRAWPHYS(sizeof(tablet) - 1), tablet) < 0) {
+        perror("read HID physical path");
+        return 1;
+    }
+    char *interface = strrchr(tablet, '/');
+    if (interface == NULL || strcmp(interface, "/input2") != 0) {
+        fputs("The driver requires T605 USB interface 2.\n", stderr);
+        return 1;
+    }
+    *interface = '\0';
+
+    int output = open("/dev/uinput", O_WRONLY);
+    if (output < 0) {
+        perror("/dev/uinput");
+        return 1;
+    }
+    glob_t paths = {0};
+    int status = glob("/sys/class/input/event*/device/phys", 0, NULL, &paths);
+    int *grabs = status == 0 ? calloc(paths.gl_pathc, sizeof(*grabs)) : NULL;
+    int result = 1;
+    if (grabs == NULL) {
+        fputs("Could not enumerate physical input devices.\n", stderr);
+    } else if (!setup_pen(output)) {
+        perror("create virtual pen");
+    } else {
+        size_t count = 0;
+        if (grab_pointers(&paths, tablet, grabs, &count)) {
+            puts("T605 virtual pen active with X and Y swapped. Press Ctrl+C to stop.");
+            fflush(stdout);
+            result = relay_pen(source, output);
+        } else {
+            fputs("Could not grab the T605 physical pointer.\n", stderr);
+        }
+        ioctl(output, UI_DEV_DESTROY);
+        while (count > 0)
+            close(grabs[--count]);
+    }
+    free(grabs);
+    globfree(&paths);
+    close(output);
+    return result;
+}
+
 static void usage(FILE *stream, const char *program)
 {
-    fprintf(stream, "Usage: %s capture /dev/hidrawN\n"
-                    "       %s enable-full-area [/dev/hidrawN]\n", program, program);
+    fprintf(stream, "Usage: %s {run|capture} [/dev/hidrawN]\n", program);
 }
 
 int main(int argc, char **argv) {
@@ -140,9 +294,13 @@ int main(int argc, char **argv) {
         usage(stdout, argv[0]);
         return 0;
     }
-    bool enable = argc >= 2 && strcmp(argv[1], "enable-full-area") == 0;
-    if ((!enable || argc != 2) &&
-        (argc != 3 || (!enable && strcmp(argv[1], "capture") != 0))) {
+    if (argc >= 2 && strcmp(argv[1], "enable-full-area") == 0) {
+        fputs("Full-area switching is disabled because it stops T605 pen input.\n"
+              "Unplug and reconnect the tablet, then run capture.\n", stderr);
+        return 1;
+    }
+    bool run = argc >= 2 && strcmp(argv[1], "run") == 0;
+    if (argc < 2 || argc > 3 || (!run && strcmp(argv[1], "capture") != 0)) {
         usage(stderr, argv[0]);
         return 2;
     }
@@ -154,7 +312,7 @@ int main(int argc, char **argv) {
             return 1;
         node = detected_node;
     }
-    int fd = open(node, enable ? O_RDWR : O_RDONLY);
+    int fd = open(node, O_RDONLY);
     if (fd < 0) {
         int error = errno;
         perror(node);
@@ -178,7 +336,7 @@ int main(int argc, char **argv) {
     } else if (strstr(name, "[T605]") == NULL) {
         fprintf(stderr, "Expected the T605, found %s.\n", name);
     } else {
-        result = enable ? enable_full_area(fd) : capture(fd);
+        result = run ? run_driver(fd) : capture(fd);
     }
 
     close(fd);
