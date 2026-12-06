@@ -1,8 +1,12 @@
 #include "virtual_input.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
 #include <linux/uinput.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -77,4 +81,100 @@ bool virtual_input_write(int fd, const struct input_event *events, size_t count)
     else
         fputs("Short write to virtual input.\n", stderr);
     return false;
+}
+
+/* Suppress duplicate pen and shortcut events from this tablet. */
+static bool grab_tablet_inputs(const glob_t *paths, const char *tablet,
+                               struct virtual_input_grabs *grabs)
+{
+    for (size_t i = 0; i < paths->gl_pathc; ++i) {
+        const char *path = paths->gl_pathv[i];
+        FILE *file = fopen(path, "r");
+        if (file == NULL)
+            continue;
+        char phys[256];
+        bool read_phys = fgets(phys, sizeof(phys), file) != NULL;
+        fclose(file);
+        if (!read_phys)
+            continue;
+        char *interface = strrchr(phys, '/');
+        if (interface == NULL ||
+            (strcmp(interface, "/input1\n") != 0 &&
+             strcmp(interface, "/input2\n") != 0))
+            continue;
+        *interface = '\0';
+        if (strcmp(phys, tablet) != 0)
+            continue;
+
+        const char *event = path + strlen("/sys/class/input/");
+        const char *end = strchr(event, '/');
+        char node[64];
+        snprintf(node, sizeof(node), "/dev/input/%.*s", (int)(end - event), event);
+        int fd = open(node, O_RDONLY);
+        if (fd < 0) {
+            perror(node);
+            return false;
+        }
+
+        /* Recheck the physical path in case this event number was reused. */
+        char actual[256] = {0};
+        *interface = '/';
+        phys[strcspn(phys, "\n")] = '\0';
+        if (ioctl(fd, EVIOCGPHYS(sizeof(actual) - 1), actual) < 0 ||
+            strcmp(actual, phys) != 0) {
+            fprintf(stderr, "%s changed while opening the tablet.\n", node);
+            close(fd);
+            return false;
+        }
+
+        struct input_absinfo axis;
+        bool absolute = ioctl(fd, EVIOCGABS(ABS_X), &axis) >= 0 &&
+                        ioctl(fd, EVIOCGABS(ABS_Y), &axis) >= 0;
+        unsigned long relative = 0;
+        bool pointer = absolute ||
+                       (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relative)), &relative) >= 0 &&
+                        (relative & 3u) == 3u);
+        unsigned long events = 0;
+        bool shortcut_input = strcmp(interface, "/input2") == 0 &&
+                              ioctl(fd, EVIOCGBIT(0, sizeof(events)), &events) >= 0 &&
+                              (events & (1ul << EV_KEY));
+        if (!pointer && !shortcut_input) {
+            close(fd);
+            continue;
+        }
+        if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+            perror(node);
+            close(fd);
+            return false;
+        }
+        grabs->fds[grabs->count++] = fd;
+    }
+    return grabs->count > 0;
+}
+
+void virtual_input_release_grabs(struct virtual_input_grabs *grabs)
+{
+    while (grabs->count > 0)
+        close(grabs->fds[--grabs->count]);
+    free(grabs->fds);
+    grabs->fds = NULL;
+}
+
+bool virtual_input_grab_tablet(const char *tablet, struct virtual_input_grabs *grabs)
+{
+    glob_t paths = {0};
+    int status = glob("/sys/class/input/event*/device/phys", 0, NULL, &paths);
+    grabs->fds = status == 0 ? calloc(paths.gl_pathc, sizeof(*grabs->fds)) : NULL;
+    bool grabbed = false;
+    if (grabs->fds == NULL) {
+        fputs("Could not enumerate physical input devices.\n", stderr);
+    } else {
+        grabbed = grab_tablet_inputs(&paths, tablet, grabs);
+        if (!grabbed) {
+            fputs("Could not grab the T605 physical input devices.\n", stderr);
+            virtual_input_release_grabs(grabs);
+        }
+    }
+    globfree(&paths);
+    return grabbed;
 }

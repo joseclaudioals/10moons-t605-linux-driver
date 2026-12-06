@@ -15,4 +15,13 @@ bool virtual_input_setup_shortcuts(int fd, const struct shortcut *shortcuts, siz
 
 bool virtual_input_write(int fd, const struct input_event *events, size_t count);
 
+struct virtual_input_grabs {
+    int *fds;
+    size_t count;
+};
+
+/* Pass an empty grab state. Failure releases any partial grabs. */
+bool virtual_input_grab_tablet(const char *tablet, struct virtual_input_grabs *grabs);
+void virtual_input_release_grabs(struct virtual_input_grabs *grabs);
+
 #endif
