@@ -1,0 +1,14 @@
+[Unit]
+Description=T605 tablet driver for /dev/%i
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/t605/service.conf
+ExecStart=/usr/local/bin/t605 run --config ${T605_CONFIG} /dev/%i
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only

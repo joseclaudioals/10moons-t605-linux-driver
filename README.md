@@ -47,7 +47,10 @@ pen-1           44        1   # Ctrl+Z
 pen-2           44        3   # Ctrl+Shift+Z
 ```
 
-Key codes are listed in `/usr/include/linux/input-event-codes.h`. The         
+Key codes are listed in `/usr/include/linux/input-event-codes.h`. 
+
+Run with:
+```sh
 sudo ./t605 run --shortcuts settings.conf
 ```      
 
@@ -97,6 +100,29 @@ If the file is missing, both the editor and driver start with the defaults.
 
 To use a different file, pass its path to the editor and use the same path
 with `sudo ./t605 run --config FILE`.
+
+## Start automatically when the tablet is plugged in
+
+On a systemd desktop, install the driver and its udev rule once:
+
+```sh
+make
+touch settings.conf
+sudo bash install-autostart.sh "$PWD/settings.conf"
+```
+
+Stop any manually running driver and reconnect the tablet. The udev rule
+starts one service for the T605 pen interface. Unplugging the tablet stops
+the service and removes the virtual input devices. The service reads the
+configuration file you passed to the installer, so you can keep editing it
+in the GUI. Reconnect the tablet after saving to apply your changes.
+
+To check whether the driver started, run:
+
+```sh
+systemctl list-units 't605@*.service'
+journalctl -b -u 't605@*.service'
+```
 
 ## Capture pen input
 
