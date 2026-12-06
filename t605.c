@@ -89,22 +89,6 @@ static unsigned int limited(unsigned int value, unsigned int max)
     return value > max ? max : value;
 }
 
-static bool write_events(int fd, const struct input_event *events, size_t count)
-{
-    size_t bytes = count * sizeof(*events);
-    ssize_t written;
-    do {
-        written = write(fd, events, bytes);
-    } while (written < 0 && errno == EINTR);
-    if (written == (ssize_t)bytes)
-        return true;
-    if (written < 0)
-        perror("write virtual input");
-    else
-        fputs("Short write to virtual input.\n", stderr);
-    return false;
-}
-
 static bool relay_shortcuts(int fd, const unsigned char *usages,
                             unsigned int pen_buttons,
                             const struct shortcut *shortcuts, size_t count,
@@ -145,7 +129,7 @@ static bool relay_shortcuts(int fd, const unsigned char *usages,
     if (emitted == 0)
         return true;
     events[emitted++] = (struct input_event){.type = EV_SYN, .code = SYN_REPORT};
-    if (!write_events(fd, events, emitted))
+    if (!virtual_input_write(fd, events, emitted))
         return false;
     memcpy(pressed, next, sizeof(next));
     return true;
@@ -181,7 +165,7 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
                           ((pen_buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
                 {.type = EV_SYN, .code = SYN_REPORT},
             };
-            if (!write_events(output, events, sizeof(events) / sizeof(events[0])))
+            if (!virtual_input_write(output, events, sizeof(events) / sizeof(events[0])))
                 return 1;
             continue;
         }
@@ -223,7 +207,7 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
             {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
             {.type = EV_SYN, .code = SYN_REPORT},
         };
-        if (!write_events(output, events, sizeof(events) / sizeof(events[0])))
+        if (!virtual_input_write(output, events, sizeof(events) / sizeof(events[0])))
             return 1;
     }
 }

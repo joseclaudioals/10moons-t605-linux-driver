@@ -1,7 +1,10 @@
 #include "virtual_input.h"
 
+#include <errno.h>
 #include <linux/uinput.h>
+#include <stdio.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 bool virtual_input_setup_pen(int fd, bool swap_axes)
 {
@@ -58,4 +61,20 @@ bool virtual_input_setup_shortcuts(int fd, const struct shortcut *shortcuts, siz
             return false;
     }
     return ioctl(fd, UI_DEV_SETUP, &device) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
+}
+
+bool virtual_input_write(int fd, const struct input_event *events, size_t count)
+{
+    size_t bytes = count * sizeof(*events);
+    ssize_t written;
+    do {
+        written = write(fd, events, bytes);
+    } while (written < 0 && errno == EINTR);
+    if (written == (ssize_t)bytes)
+        return true;
+    if (written < 0)
+        perror("write virtual input");
+    else
+        fputs("Short write to virtual input.\n", stderr);
+    return false;
 }
