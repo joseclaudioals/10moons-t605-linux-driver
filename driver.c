@@ -16,14 +16,14 @@ static unsigned int limited(unsigned int value, unsigned int max)
     return value > max ? max : value;
 }
 
-static bool relay_shortcuts(int fd, const unsigned char *usages,
+static bool relay_shortcuts(int fd, const struct tablet_keyboard_report *keys,
                             unsigned int pen_buttons,
                             const struct shortcut *shortcuts, size_t count,
                             bool *pressed)
 {
     bool next[KEY_CNT] = {0};
     for (size_t i = 0; i < count; ++i) {
-        bool held = memchr(usages, shortcuts[i].usage, 5) != NULL;
+        bool held = tablet_keyboard_has_usage(keys, shortcuts[i].usage);
         if (i >= TABLET_BUTTONS)
             held |= (pen_buttons & (2u << (i - PEN_BUTTON_1))) != 0;
         if (shortcuts[i].key == 0 || !held)
@@ -66,7 +66,7 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
                      const struct shortcut *shortcuts, size_t count)
 {
     bool pressed[KEY_CNT] = {0};
-    unsigned char tablet_usages[5] = {0};
+    struct tablet_keyboard_report keys = {0};
     unsigned int pen_buttons = 0;
     unsigned char report[4096];
     for (;;) {
@@ -79,17 +79,16 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
             perror("read T605 pen");
             return 1;
         }
-        if (size == 8 && report[0] == 0x02) {
-            memcpy(tablet_usages, report + 3, sizeof(tablet_usages));
-            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+        if (tablet_decode_keyboard_report(report, (size_t)size, &keys)) {
+            if (!relay_shortcuts(keyboard, &keys, pen_buttons, shortcuts, count, pressed))
                 return 1;
             struct input_event events[] = {
                 {.type = EV_KEY, .code = BTN_STYLUS,
                  .value = shortcuts[PEN_BUTTON_1].key == 0 &&
-                          ((pen_buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+                          ((pen_buttons & 2u) || tablet_keyboard_has_usage(&keys, shortcuts[PEN_BUTTON_1].usage))},
                 {.type = EV_KEY, .code = BTN_STYLUS2,
                  .value = shortcuts[PEN_BUTTON_2].key == 0 &&
-                          ((pen_buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
+                          ((pen_buttons & 4u) || tablet_keyboard_has_usage(&keys, shortcuts[PEN_BUTTON_2].usage))},
                 {.type = EV_SYN, .code = SYN_REPORT},
             };
             if (!virtual_input_write(output, events, sizeof(events) / sizeof(events[0])))
@@ -105,7 +104,7 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
         unsigned int buttons = proximity ? pen.barrel_buttons : 0;
         if (buttons != pen_buttons) {
             pen_buttons = buttons;
-            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+            if (!relay_shortcuts(keyboard, &keys, pen_buttons, shortcuts, count, pressed))
                 return 1;
         }
         int raw_x = (int)limited(pen.x, PEN_COORDINATE_MAX);
@@ -127,10 +126,10 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
             {.type = EV_ABS, .code = ABS_PRESSURE, .value = pressure},
             {.type = EV_KEY, .code = BTN_STYLUS,
              .value = shortcuts[PEN_BUTTON_1].key == 0 &&
-                      ((buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+                      ((buttons & 2u) || tablet_keyboard_has_usage(&keys, shortcuts[PEN_BUTTON_1].usage))},
             {.type = EV_KEY, .code = BTN_STYLUS2,
              .value = shortcuts[PEN_BUTTON_2].key == 0 &&
-                      ((buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
+                      ((buttons & 4u) || tablet_keyboard_has_usage(&keys, shortcuts[PEN_BUTTON_2].usage))},
             {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
             {.type = EV_SYN, .code = SYN_REPORT},
         };

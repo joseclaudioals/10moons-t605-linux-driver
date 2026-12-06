@@ -141,6 +141,22 @@ bool tablet_decode_pen_report(const unsigned char *report, size_t size,
     return true;
 }
 
+bool tablet_decode_keyboard_report(const unsigned char *report, size_t size,
+                                   struct tablet_keyboard_report *keyboard)
+{
+    if (size != 8 || report[0] != 0x02)
+        return false;
+
+    memcpy(keyboard->usages, report + 3, sizeof(keyboard->usages));
+    return true;
+}
+
+bool tablet_keyboard_has_usage(const struct tablet_keyboard_report *keyboard,
+                               unsigned char usage)
+{
+    return memchr(keyboard->usages, usage, sizeof(keyboard->usages)) != NULL;
+}
+
 int tablet_capture(int fd, enum capture_mode mode)
 {
     unsigned char report[4096];

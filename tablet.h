@@ -33,4 +33,13 @@ struct tablet_pen_report {
 bool tablet_decode_pen_report(const unsigned char *report, size_t size,
                               struct tablet_pen_report *pen);
 
+struct tablet_keyboard_report {
+    unsigned char usages[5];
+};
+
+bool tablet_decode_keyboard_report(const unsigned char *report, size_t size,
+                                   struct tablet_keyboard_report *keyboard);
+bool tablet_keyboard_has_usage(const struct tablet_keyboard_report *keyboard,
+                               unsigned char usage);
+
 #endif
