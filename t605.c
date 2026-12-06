@@ -1,5 +1,6 @@
 #include "config.h"
 #include "tablet.h"
+#include "virtual_input.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -13,8 +14,6 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-
-enum { PEN_COORDINATE_MAX = 4096 };
 
 /* Suppress duplicate pen and shortcut events from this tablet. */
 static bool grab_tablet_inputs(const glob_t *paths, const char *tablet, int *grabs,
@@ -85,66 +84,9 @@ static bool grab_tablet_inputs(const glob_t *paths, const char *tablet, int *gra
     return *count > 0;
 }
 
-static bool setup_pen(int fd, bool swap_axes)
-{
-    struct uinput_setup device = {
-        .id = {.bustype = BUS_VIRTUAL, .version = 1},
-        .name = "T605 Virtual Pen",
-    };
-    const unsigned int keys[] = {BTN_TOOL_PEN, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2};
-    const struct uinput_abs_setup axes[] = {
-        {.code = ABS_X, .absinfo = {.maximum = PEN_COORDINATE_MAX,
-                                   .resolution = swap_axes ? 52 : 77}},
-        {.code = ABS_Y, .absinfo = {.maximum = PEN_COORDINATE_MAX,
-                                   .resolution = swap_axes ? 77 : 52}},
-        {.code = ABS_PRESSURE, .absinfo = {.maximum = PEN_PRESSURE_MAX}},
-    };
-    if (ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_POINTER) < 0 ||
-        ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
-        ioctl(fd, UI_SET_EVBIT, EV_ABS) < 0)
-        return false;
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-        if (ioctl(fd, UI_SET_KEYBIT, keys[i]) < 0)
-            return false;
-    }
-    for (size_t i = 0; i < sizeof(axes) / sizeof(axes[0]); ++i) {
-        if (ioctl(fd, UI_SET_ABSBIT, axes[i].code) < 0 ||
-            ioctl(fd, UI_ABS_SETUP, &axes[i]) < 0)
-            return false;
-    }
-    return ioctl(fd, UI_DEV_SETUP, &device) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
-}
-
 static unsigned int limited(unsigned int value, unsigned int max)
 {
     return value > max ? max : value;
-}
-
-static const unsigned int modifier_keys[MODIFIER_COUNT] = {
-    KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
-};
-
-static bool setup_shortcuts(int fd, const struct shortcut *shortcuts, size_t count)
-{
-    struct uinput_setup device = {
-        .id = {.bustype = BUS_VIRTUAL, .version = 1},
-        .name = "T605 Virtual Shortcuts",
-    };
-    if (ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0)
-        return false;
-    for (unsigned int key = KEY_ESC; key <= KEY_SPACE; ++key) {
-        if (ioctl(fd, UI_SET_KEYBIT, key) < 0)
-            return false;
-    }
-    for (size_t i = 0; i < MODIFIER_COUNT; ++i) {
-        if (ioctl(fd, UI_SET_KEYBIT, modifier_keys[i]) < 0)
-            return false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (shortcuts[i].key != 0 && ioctl(fd, UI_SET_KEYBIT, shortcuts[i].key) < 0)
-            return false;
-    }
-    return ioctl(fd, UI_DEV_SETUP, &device) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
 }
 
 static bool write_events(int fd, const struct input_event *events, size_t count)
@@ -178,7 +120,7 @@ static bool relay_shortcuts(int fd, const unsigned char *usages,
         next[shortcuts[i].key] = true;
         for (size_t j = 0; j < MODIFIER_COUNT; ++j) {
             if (shortcuts[i].modifiers & (1u << j))
-                next[modifier_keys[j]] = true;
+                next[virtual_input_modifier_keys[j]] = true;
         }
     }
 
@@ -193,7 +135,7 @@ static bool relay_shortcuts(int fd, const unsigned char *usages,
                 continue;
             bool modifier = false;
             for (size_t j = 0; j < MODIFIER_COUNT; ++j)
-                modifier |= key == modifier_keys[j];
+                modifier |= key == virtual_input_modifier_keys[j];
             if (modifier == modifier_phase)
                 events[emitted++] = (struct input_event){
                     .type = EV_KEY, .code = (uint16_t)key, .value = press,
@@ -315,9 +257,9 @@ static int run_driver(int source, const char *config)
     int result = 1;
     if (grabs == NULL) {
         fputs("Could not enumerate physical input devices.\n", stderr);
-    } else if (!setup_pen(output, settings.swap_axes)) {
+    } else if (!virtual_input_setup_pen(output, settings.swap_axes)) {
         perror("create virtual pen");
-    } else if (!setup_shortcuts(keyboard, shortcuts, shortcut_count)) {
+    } else if (!virtual_input_setup_shortcuts(keyboard, shortcuts, shortcut_count)) {
         perror("create virtual shortcuts");
     } else {
         size_t count = 0;

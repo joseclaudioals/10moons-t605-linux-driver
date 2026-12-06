@@ -2,7 +2,7 @@ CFLAGS ?= -O2 -Wall -Wextra -Wpedantic
 
 all: t605
 
-t605: t605.c config.c config.h tablet.c tablet.h
+t605: t605.c config.c config.h tablet.c tablet.h virtual_input.c virtual_input.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
 .PHONY: all
