@@ -79,6 +79,21 @@ sudo ./t605 run --config settings.conf
 
 The `--shortcuts` option also accepts these settings.
 
+## Open the settings editor
+
+The GTK 3 editor uses Python 3 and PyGObject. On Linux Mint, the packages
+are `python3-gi` and `gir1.2-gtk-3.0`. Launch the editor from your desktop
+terminal without `sudo`.
+
+```sh
+/usr/bin/python3 t605_gui.py shortcuts.conf
+```
+
+Use **Buttons** to assign a key and modifiers to any tablet or pen button.
+Use **Axes and pressure** to change the coordinate directions or pressure
+limits. Choose **Save**, then restart the driver with that configuration
+file to apply the changes. A new path starts with the driver's defaults.
+
 ## Capture pen input
 
 From the project directory in your desktop terminal, run:
