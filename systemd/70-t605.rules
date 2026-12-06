@@ -1,3 +1,6 @@
 # Identify the USB device, then match its pen interface on a separate ancestor.
 ACTION=="add|change", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="08f2", ATTRS{idProduct}=="6811", ATTRS{product}=="*T605*", ENV{.T605_DEVICE}="1"
 ACTION=="add|change", SUBSYSTEM=="hidraw", ENV{.T605_DEVICE}=="1", ATTRS{bInterfaceNumber}=="02", TAG+="systemd", ENV{SYSTEMD_WANTS}+="t605@%k.service"
+
+# Let the active desktop session read its virtual pen for the pressure graph.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="T605 Virtual Pen", TAG+="uaccess"

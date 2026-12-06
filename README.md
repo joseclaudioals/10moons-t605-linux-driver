@@ -85,7 +85,7 @@ The `--shortcuts` option also accepts these settings.
 ## Open the settings editor
 
 The GTK 3 editor uses Python 3 and PyGObject. On Linux Mint, the packages
-are `python3-gi` and `gir1.2-gtk-3.0`. Launch the editor from your desktop
+are `python3-gi`, `python3-gi-cairo`, and `gir1.2-gtk-3.0`. Launch the editor from your desktop
 terminal without `sudo`.
 
 ```sh
@@ -100,6 +100,17 @@ If the file is missing, both the editor and driver start with the defaults.
 
 To use a different file, pass its path to the editor and use the same path
 with `sudo ./t605 run --config FILE`.
+
+## View live pen pressure
+
+Open **Live pressure** in the editor while the driver is running. The
+graph shows the pressure delivered to drawing apps over the last eight
+seconds, including the pressure scaling loaded by the driver.
+
+The autostart installer also installs the udev rule that grants the active
+desktop session access to the virtual pen. If you installed an older
+version, rerun the installer and reconnect the tablet. Open the editor
+as your regular desktop user.
 
 ## Start automatically when the tablet is plugged in
 

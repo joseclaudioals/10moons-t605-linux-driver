@@ -2,10 +2,14 @@
 """Edit the configuration used by the T605 userspace driver."""
 
 import argparse
+from collections import deque
+import fcntl
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
+import time
 
 
 BUTTONS = {
@@ -22,6 +26,123 @@ AXES = {"swap-axes": 1, "invert-x": 1, "invert-y": 0}
 PRESSURE = {"pressure-min": 0, "pressure-max": 2047}
 DEFAULTS = {**BUTTONS, **AXES, **PRESSURE}
 MODIFIERS = ("Ctrl", "Shift", "Alt", "Super")
+INPUT_ABSINFO = struct.Struct("@6i")
+ABS_PRESSURE = 0x18
+EVIOCGABS_PRESSURE = (2 << 30) | (INPUT_ABSINFO.size << 16) | (ord("E") << 8) | (0x40 + ABS_PRESSURE)
+HISTORY_SECONDS = 8
+
+
+def virtual_pen_nodes(input_sysfs=Path("/sys/class/input"), input_dev=Path("/dev/input")):
+    for entry in sorted(input_sysfs.glob("event*")):
+        try:
+            name = (entry / "device/name").read_text().strip()
+        except OSError:
+            continue
+        if name == "T605 Virtual Pen":
+            yield input_dev / entry.name
+
+
+class PressureMonitor:
+    def __init__(self, Gtk, GLib):
+        self.fd = None
+        self.history = deque()
+        self.next_scan = 0
+        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        self.status = Gtk.Label(label="Waiting for T605 Virtual Pen.", xalign=0)
+        self.page.pack_start(self.status, False, False, 0)
+        self.graph = Gtk.DrawingArea()
+        self.graph.set_size_request(300, 180)
+        self.graph.get_accessible().set_name("Virtual pen pressure over the last eight seconds")
+        self.graph.connect("draw", self.draw)
+        self.page.pack_start(self.graph, True, True, 0)
+        self.update_id = GLib.timeout_add(40, self.update)
+        self.page.connect("destroy", self.close, GLib)
+
+    def open_pen(self):
+        denied = False
+        for path in virtual_pen_nodes():
+            try:
+                self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except PermissionError:
+                denied = True
+                continue
+            except OSError:
+                continue
+            self.history.clear()
+            return
+        message = ("Pressure access denied. Install the updated udev rule and reconnect the tablet."
+                   if denied else "Waiting for T605 Virtual Pen.")
+        self.status.set_text(message)
+
+    def update(self):
+        now = time.monotonic()
+        if self.fd is None and now >= self.next_scan:
+            self.next_scan = now + 1
+            self.open_pen()
+        if self.fd is not None:
+            try:
+                data = fcntl.ioctl(self.fd, EVIOCGABS_PRESSURE, bytes(INPUT_ABSINFO.size))
+                pressure, minimum, maximum, *_ = INPUT_ABSINFO.unpack(data)
+            except OSError:
+                self.disconnect()
+                self.status.set_text("Waiting for T605 Virtual Pen.")
+            else:
+                if maximum > minimum:
+                    fraction = min(1, max(0, (pressure - minimum) / (maximum - minimum)))
+                    self.history.append((now, fraction))
+                    self.status.set_text(f"Pressure {pressure} of {maximum} ({fraction:.0%})")
+        while self.history and now - self.history[0][0] > HISTORY_SECONDS:
+            self.history.popleft()
+        self.graph.queue_draw()
+        return True
+
+    def disconnect(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        self.history.clear()
+
+    def close(self, _widget, GLib):
+        GLib.source_remove(self.update_id)
+        self.disconnect()
+
+    def draw(self, widget, context):
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        left, top = 52, 12
+        plot_width, plot_height = max(1, width - left - 14), max(1, height - top - 26)
+        bottom = top + plot_height
+        context.set_source_rgb(0.08, 0.11, 0.15)
+        context.paint()
+        context.set_font_size(11)
+        context.set_line_width(1)
+        for level in (0, 0.25, 0.5, 0.75, 1):
+            y = top + (1 - level) * plot_height
+            context.set_source_rgb(0.21, 0.27, 0.34)
+            context.move_to(left, y)
+            context.line_to(left + plot_width, y)
+            context.stroke()
+            context.set_source_rgb(0.77, 0.82, 0.87)
+            context.move_to(10, y + 4)
+            context.show_text(f"{level:.0%}")
+        context.move_to(left, height - 5)
+        context.show_text(f"{HISTORY_SECONDS} s ago")
+        context.move_to(left + plot_width - 24, height - 5)
+        context.show_text("Now")
+        context.rectangle(left, top, plot_width, plot_height)
+        context.clip()
+        context.set_source_rgb(0.37, 0.85, 0.78)
+        context.set_line_width(2)
+        now = time.monotonic()
+        for point, (timestamp, fraction) in enumerate(self.history):
+            x = left + (1 - (now - timestamp) / HISTORY_SECONDS) * plot_width
+            y = bottom - fraction * plot_height
+            if point == 0:
+                context.move_to(x, y)
+            else:
+                context.line_to(x, y)
+        context.stroke()
+        return False
 
 
 def validated(name, value):
@@ -116,7 +237,7 @@ def key_labels():
     return labels
 
 
-def show_editor(Gtk, path):
+def show_editor(Gtk, GLib, path):
     window = Gtk.Window(title="T605 Settings")
     window.set_default_size(660, 580)
     window.connect("destroy", Gtk.main_quit)
@@ -165,6 +286,9 @@ def show_editor(Gtk, path):
         pen.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
         pen.attach(spin, 1, row, 1, 1)
         pressure_controls[name] = spin
+
+    pressure_monitor = PressureMonitor(Gtk, GLib)
+    tabs.append_page(pressure_monitor.page, Gtk.Label(label="Live pressure"))
 
     footer = Gtk.Box(spacing=8)
     layout.pack_end(footer, False, False, 0)
@@ -225,12 +349,13 @@ def main():
     try:
         import gi
         gi.require_version("Gtk", "3.0")
-        from gi.repository import Gtk
+        gi.require_foreign("cairo")
+        from gi.repository import GLib, Gtk
     except (ImportError, ValueError):
-        parser.exit(1, "GTK 3 and PyGObject are required (python3-gi and gir1.2-gtk-3.0 on Linux Mint).\n")
+        parser.exit(1, "Install python3-gi, python3-gi-cairo and gir1.2-gtk-3.0 on Linux Mint.\n")
     if not Gtk.init_check()[0]:
         parser.exit(1, "Open the settings editor from your desktop session.\n")
-    show_editor(Gtk, args.config.absolute())
+    show_editor(Gtk, GLib, args.config.absolute())
 
 
 if __name__ == "__main__":
