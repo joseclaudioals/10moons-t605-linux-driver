@@ -5,6 +5,7 @@
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -293,7 +294,7 @@ static bool load_config(const char *path, struct pen_settings *pen,
                 valid = false;
                 break;
             }
-            *settings[option].value = value;
+            *settings[option].value = (int)value;
             settings[option].seen = true;
             continue;
         }
@@ -315,8 +316,8 @@ static bool load_config(const char *path, struct pen_settings *pen,
             valid = false;
             break;
         }
-        shortcuts[button].key = key;
-        shortcuts[button].modifiers = modifiers;
+        shortcuts[button].key = (unsigned int)key;
+        shortcuts[button].modifiers = (unsigned int)modifiers;
         seen[button] = true;
     }
     if (ferror(file))
@@ -403,7 +404,9 @@ static bool relay_shortcuts(int fd, const unsigned char *usages,
             for (size_t j = 0; j < MODIFIER_COUNT; ++j)
                 modifier |= key == modifier_keys[j];
             if (modifier == modifier_phase)
-                events[emitted++] = (struct input_event){.type = EV_KEY, .code = key, .value = press};
+                events[emitted++] = (struct input_event){
+                    .type = EV_KEY, .code = (uint16_t)key, .value = press,
+                };
         }
     }
     if (emitted == 0)
@@ -460,15 +463,15 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
             if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
                 return 1;
         }
-        unsigned int raw_x = limited(le16(report + 2), PEN_COORDINATE_MAX);
-        unsigned int raw_y = limited(le16(report + 4), PEN_COORDINATE_MAX);
-        unsigned int x = settings->swap_axes ? raw_y : raw_x;
-        unsigned int y = settings->swap_axes ? raw_x : raw_y;
+        int raw_x = (int)limited(le16(report + 2), PEN_COORDINATE_MAX);
+        int raw_y = (int)limited(le16(report + 4), PEN_COORDINATE_MAX);
+        int x = settings->swap_axes ? raw_y : raw_x;
+        int y = settings->swap_axes ? raw_x : raw_y;
         if (settings->invert_x)
             x = PEN_COORDINATE_MAX - x;
         if (settings->invert_y)
             y = PEN_COORDINATE_MAX - y;
-        int pressure = tip ? limited(le16(report + 6), settings->pressure_max) : 0;
+        int pressure = tip ? (int)limited(le16(report + 6), (unsigned int)settings->pressure_max) : 0;
         pressure = pressure <= settings->pressure_min ? 0 :
                    (pressure - settings->pressure_min) * PEN_PRESSURE_MAX /
                    (settings->pressure_max - settings->pressure_min);
