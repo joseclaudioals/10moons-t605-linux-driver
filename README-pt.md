@@ -211,3 +211,7 @@ multimídia e comandos específicos do fabricante. O comando
 `capture-raw` registra todos os relatórios da interface HID escolhida.
 Esses comandos detectam automaticamente a interface da caneta ou
 aceitam um argumento explícito no formato `/dev/hidrawN`.
+
+## Licença
+
+Este projeto é licenciado sob a [Licença Pública Geral GNU, versão 3](LICENSE).

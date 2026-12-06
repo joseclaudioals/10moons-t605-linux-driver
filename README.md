@@ -187,3 +187,7 @@ sudo ./t605 capture-raw > t605-raw.log
 keyboard, consumer, and vendor button reports. `capture-raw` records every
 report from the selected HID interface. These commands discover the pen
 interface automatically, or accept an explicit `/dev/hidrawN` argument.
+
+## License
+
+This project is licensed under the [GNU General Public License, version 3](LICENSE).
