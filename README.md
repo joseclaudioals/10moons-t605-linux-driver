@@ -28,7 +28,7 @@ If `/dev/uinput` is missing on the host, run `sudo modprobe uinput` and retry.
 Test a horizontal stroke, a vertical stroke, and pressure in your drawing app.
 The landscape mapping swaps the axes and reverses the horizontal direction.
 
-## Configure the six tablet buttons
+## Configure tablet and pen buttons
 
 By default, the driver emits the same six shortcuts captured from this tablet.
 To customize them, create a text file such as `shortcuts.conf` with one line
@@ -43,15 +43,13 @@ middle-left     26        0   # Left bracket
 middle-right    27        0   # Right bracket
 bottom-left     15        0   # Tab
 bottom-right    57        0   # Space
+pen-1           44        1   # Ctrl+Z
+pen-2           44        3   # Ctrl+Shift+Z
 ```
 
-Key codes are listed in `/usr/include/linux/input-event-codes.h`. The modifier
-mask adds the values for the modifiers you want: Ctrl (1), Shift (2), Alt (4),
-and Super (8). Use a key code and mask of `0 0` to disable a button.
-
-```sh
+Key codes are listed in `/usr/include/linux/input-event-codes.h`. The         
 sudo ./t605 run --shortcuts shortcuts.conf
-```
+```      
 
 The driver loads the file when it starts. Restart it after editing the file.
 It sends the configured key presses and releases through **T605 Virtual

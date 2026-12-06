@@ -15,7 +15,9 @@ enum { PEN_COORDINATE_MAX = 4096 };
 
 static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
 
-static int capture(int fd, bool buttons_only){
+enum capture_mode { CAPTURE_PEN, CAPTURE_BUTTONS, CAPTURE_RAW };
+
+static int capture(int fd, enum capture_mode mode){
     unsigned char report[4096];
 
     for (;;) {
@@ -30,9 +32,10 @@ static int capture(int fd, bool buttons_only){
 
         bool full = size == 10 && report[0] == 0x09;
         bool compact = size == 8 && report[0] == 0x05;
-        if (buttons_only) {
+        if (mode != CAPTURE_PEN) {
             /* Interface 2 describes vendor, keyboard and consumer reports. */
-            if (report[0] != 0x01 && report[0] != 0x02 && report[0] != 0x04)
+            if (mode == CAPTURE_BUTTONS &&
+                report[0] != 0x01 && report[0] != 0x02 && report[0] != 0x04)
                 continue;
             printf("id=%02x bytes=", report[0]);
             for (ssize_t i = 1; i < size; ++i)
@@ -215,6 +218,8 @@ struct shortcut {
     unsigned int modifiers;
 };
 
+enum { TABLET_BUTTONS = 6, PEN_BUTTON_1 = TABLET_BUTTONS, PEN_BUTTON_2, SHORTCUT_COUNT };
+
 static const unsigned int modifier_keys[] = {
     KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
 };
@@ -232,7 +237,7 @@ static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t 
 
     char line[256];
     unsigned int number = 0;
-    bool seen[6] = {0};
+    bool seen[SHORTCUT_COUNT] = {0};
     bool valid = true;
     while (fgets(line, sizeof(line), file) != NULL) {
         ++number;
@@ -314,12 +319,16 @@ static bool write_events(int fd, const struct input_event *events, size_t count)
 }
 
 static bool relay_shortcuts(int fd, const unsigned char *usages,
+                            unsigned int pen_buttons,
                             const struct shortcut *shortcuts, size_t count,
                             bool *pressed)
 {
     bool next[KEY_CNT] = {0};
     for (size_t i = 0; i < count; ++i) {
-        if (shortcuts[i].key == 0 || memchr(usages, shortcuts[i].usage, 5) == NULL)
+        bool held = memchr(usages, shortcuts[i].usage, 5) != NULL;
+        if (i >= TABLET_BUTTONS)
+            held |= (pen_buttons & (2u << (i - PEN_BUTTON_1))) != 0;
+        if (shortcuts[i].key == 0 || !held)
             continue;
         next[shortcuts[i].key] = true;
         for (size_t j = 0; j < MODIFIER_COUNT; ++j) {
@@ -357,6 +366,8 @@ static int relay_pen(int source, int output, int keyboard,
                      const struct shortcut *shortcuts, size_t count)
 {
     bool pressed[KEY_CNT] = {0};
+    unsigned char tablet_usages[5] = {0};
+    unsigned int pen_buttons = 0;
     unsigned char report[4096];
     for (;;) {
         ssize_t size = read(source, report, sizeof(report));
@@ -369,7 +380,19 @@ static int relay_pen(int source, int output, int keyboard,
             return 1;
         }
         if (size == 8 && report[0] == 0x02) {
-            if (!relay_shortcuts(keyboard, report + 3, shortcuts, count, pressed))
+            memcpy(tablet_usages, report + 3, sizeof(tablet_usages));
+            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+                return 1;
+            struct input_event events[] = {
+                {.type = EV_KEY, .code = BTN_STYLUS,
+                 .value = shortcuts[PEN_BUTTON_1].key == 0 &&
+                          ((pen_buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+                {.type = EV_KEY, .code = BTN_STYLUS2,
+                 .value = shortcuts[PEN_BUTTON_2].key == 0 &&
+                          ((pen_buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
+                {.type = EV_SYN, .code = SYN_REPORT},
+            };
+            if (!write_events(output, events, sizeof(events) / sizeof(events[0])))
                 return 1;
             continue;
         }
@@ -378,6 +401,12 @@ static int relay_pen(int source, int output, int keyboard,
 
         bool proximity = (report[1] & 0x40) != 0;
         bool tip = proximity && (report[1] & 1) != 0;
+        unsigned int buttons = proximity ? report[1] & 6u : 0;
+        if (buttons != pen_buttons) {
+            pen_buttons = buttons;
+            if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
+                return 1;
+        }
         unsigned int raw_x = limited(le16(report + 2), PEN_COORDINATE_MAX);
         unsigned int raw_y = limited(le16(report + 4), PEN_COORDINATE_MAX);
         struct input_event events[] = {
@@ -386,8 +415,12 @@ static int relay_pen(int source, int output, int keyboard,
             {.type = EV_ABS, .code = ABS_Y, .value = raw_x},
             {.type = EV_ABS, .code = ABS_PRESSURE,
              .value = tip ? limited(le16(report + 6), 2047) : 0},
-            {.type = EV_KEY, .code = BTN_STYLUS, .value = proximity && (report[1] & 2)},
-            {.type = EV_KEY, .code = BTN_STYLUS2, .value = proximity && (report[1] & 4)},
+            {.type = EV_KEY, .code = BTN_STYLUS,
+             .value = shortcuts[PEN_BUTTON_1].key == 0 &&
+                      ((buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
+            {.type = EV_KEY, .code = BTN_STYLUS2,
+             .value = shortcuts[PEN_BUTTON_2].key == 0 &&
+                      ((buttons & 4u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_2].usage, 5))},
             {.type = EV_KEY, .code = BTN_TOOL_PEN, .value = proximity},
             {.type = EV_SYN, .code = SYN_REPORT},
         };
@@ -398,13 +431,15 @@ static int relay_pen(int source, int output, int keyboard,
 
 static int run_driver(int source, const char *config)
 {
-    struct shortcut shortcuts[] = {
+    struct shortcut shortcuts[SHORTCUT_COUNT] = {
         {"top-left",     0x56, KEY_KPMINUS, 1},
         {"top-right",    0x57, KEY_KPPLUS,  1},
         {"middle-left",  0x2f, KEY_LEFTBRACE,  0},
         {"middle-right", 0x30, KEY_RIGHTBRACE, 0},
         {"bottom-left",  0x2b, KEY_TAB,   0},
         {"bottom-right", 0x2c, KEY_SPACE, 0},
+        [PEN_BUTTON_1] = {"pen-1", 0x1c, 0, 0},
+        [PEN_BUTTON_2] = {"pen-2", 0x1d, 0, 0},
     };
     size_t shortcut_count = sizeof(shortcuts) / sizeof(shortcuts[0]);
     if (!load_shortcuts(config, shortcuts, shortcut_count))
@@ -467,7 +502,8 @@ static int run_driver(int source, const char *config)
 static void usage(FILE *stream, const char *program)
 {
     fprintf(stream, "Usage: %s run [--shortcuts FILE] [/dev/hidrawN]\n"
-                    "       %s {capture|capture-buttons} [/dev/hidrawN]\n", program, program);
+                    "       %s {capture|capture-buttons|capture-raw} [/dev/hidrawN]\n",
+            program, program);
 }
 
 int main(int argc, char **argv) {
@@ -482,6 +518,7 @@ int main(int argc, char **argv) {
     }
     bool run = argc >= 2 && strcmp(argv[1], "run") == 0;
     bool buttons = argc >= 2 && strcmp(argv[1], "capture-buttons") == 0;
+    bool raw = argc >= 2 && strcmp(argv[1], "capture-raw") == 0;
     const char *config = NULL;
     int node_arg = 2;
     if (run && argc >= 4 && strcmp(argv[2], "--shortcuts") == 0) {
@@ -490,7 +527,7 @@ int main(int argc, char **argv) {
     }
     if (argc < 2 || argc > node_arg + 1 ||
         (argc > node_arg && argv[node_arg][0] == '-') ||
-        (!run && !buttons && strcmp(argv[1], "capture") != 0)) {
+        (!run && !buttons && !raw && strcmp(argv[1], "capture") != 0)) {
         usage(stderr, argv[0]);
         return 2;
     }
@@ -526,7 +563,8 @@ int main(int argc, char **argv) {
     } else if (strstr(name, "[T605]") == NULL) {
         fprintf(stderr, "Expected the T605, found %s.\n", name);
     } else {
-        result = run ? run_driver(fd, config) : capture(fd, buttons);
+        enum capture_mode mode = raw ? CAPTURE_RAW : buttons ? CAPTURE_BUTTONS : CAPTURE_PEN;
+        result = run ? run_driver(fd, config) : capture(fd, mode);
     }
 
     close(fd);
