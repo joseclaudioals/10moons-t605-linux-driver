@@ -16,55 +16,6 @@
 
 enum { PEN_COORDINATE_MAX = 4096 };
 
-static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
-
-enum capture_mode { CAPTURE_PEN, CAPTURE_BUTTONS, CAPTURE_RAW };
-
-static int capture(int fd, enum capture_mode mode){
-    unsigned char report[4096];
-
-    for (;;) {
-        ssize_t size = read(fd, report, sizeof(report));
-        if (size < 0) {
-            if (errno == EINTR)
-                continue;
-            perror("read tablet");
-            return 1;
-        }
-        if (size == 0) return 0;
-
-        bool full = size == 10 && report[0] == 0x09;
-        bool compact = size == 8 && report[0] == 0x05;
-        if (mode != CAPTURE_PEN) {
-            /* Interface 2 describes vendor, keyboard and consumer reports. */
-            if (mode == CAPTURE_BUTTONS &&
-                report[0] != 0x01 && report[0] != 0x02 && report[0] != 0x04)
-                continue;
-            printf("id=%02x bytes=", report[0]);
-            for (ssize_t i = 1; i < size; ++i)
-                printf("%s%02x", i == 1 ? "" : " ", report[i]);
-        } else {
-            if (!full && !compact)
-                continue;
-            printf("id=%02x x=%u y=%u pressure=%u proximity=%u tip=%u barrel1=%u barrel2=%u",
-                   report[0], le16(report + 2), le16(report + 4), le16(report + 6),
-                   (report[1] >> 6) & 1u, report[1] & 1u,
-                   (report[1] >> 1) & 1u, (report[1] >> 2) & 1u);
-            if (full) {
-                int tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
-                int tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
-                printf(" tilt_x=%d tilt_y=%d", tilt_x, tilt_y);
-            }
-        }
-
-        putchar('\n');
-        if (fflush(stdout) == EOF) {
-            perror("write capture");
-            return 1;
-        }
-    }
-}
-
 /* Suppress duplicate pen and shortcut events from this tablet. */
 static bool grab_tablet_inputs(const glob_t *paths, const char *tablet, int *grabs,
                           size_t *count)
@@ -303,15 +254,15 @@ static int relay_pen(int source, int output, int keyboard, const struct pen_sett
             if (!relay_shortcuts(keyboard, tablet_usages, pen_buttons, shortcuts, count, pressed))
                 return 1;
         }
-        int raw_x = (int)limited(le16(report + 2), PEN_COORDINATE_MAX);
-        int raw_y = (int)limited(le16(report + 4), PEN_COORDINATE_MAX);
+        int raw_x = (int)limited(tablet_read_le16(report + 2), PEN_COORDINATE_MAX);
+        int raw_y = (int)limited(tablet_read_le16(report + 4), PEN_COORDINATE_MAX);
         int x = settings->swap_axes ? raw_y : raw_x;
         int y = settings->swap_axes ? raw_x : raw_y;
         if (settings->invert_x)
             x = PEN_COORDINATE_MAX - x;
         if (settings->invert_y)
             y = PEN_COORDINATE_MAX - y;
-        int pressure = tip ? (int)limited(le16(report + 6), (unsigned int)settings->pressure_max) : 0;
+        int pressure = tip ? (int)limited(tablet_read_le16(report + 6), (unsigned int)settings->pressure_max) : 0;
         pressure = pressure <= settings->pressure_min ? 0 :
                    (pressure - settings->pressure_min) * PEN_PRESSURE_MAX /
                    (settings->pressure_max - settings->pressure_min);
@@ -426,7 +377,7 @@ int main(int argc, char **argv) {
     if (fd < 0)
         return 1;
     enum capture_mode mode = raw ? CAPTURE_RAW : buttons ? CAPTURE_BUTTONS : CAPTURE_PEN;
-    int result = run ? run_driver(fd, config) : capture(fd, mode);
+    int result = run ? run_driver(fd, config) : tablet_capture(fd, mode);
 
     close(fd);
     return result;

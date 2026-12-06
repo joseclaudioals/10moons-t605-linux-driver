@@ -111,3 +111,50 @@ bool tablet_get_parent_path(int fd, char tablet[static TABLET_PHYSICAL_PATH_SIZE
 
     return true;
 }
+
+int tablet_capture(int fd, enum capture_mode mode)
+{
+    unsigned char report[4096];
+
+    for (;;) {
+        ssize_t size = read(fd, report, sizeof(report));
+        if (size < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("read tablet");
+            return 1;
+        }
+        if (size == 0) return 0;
+
+        bool full = size == 10 && report[0] == 0x09;
+        bool compact = size == 8 && report[0] == 0x05;
+        if (mode != CAPTURE_PEN) {
+            /* Interface 2 describes vendor, keyboard and consumer reports. */
+            if (mode == CAPTURE_BUTTONS &&
+                report[0] != 0x01 && report[0] != 0x02 && report[0] != 0x04)
+                continue;
+            printf("id=%02x bytes=", report[0]);
+            for (ssize_t i = 1; i < size; ++i)
+                printf("%s%02x", i == 1 ? "" : " ", report[i]);
+        } else {
+            if (!full && !compact)
+                continue;
+            printf("id=%02x x=%u y=%u pressure=%u proximity=%u tip=%u barrel1=%u barrel2=%u",
+                   report[0], tablet_read_le16(report + 2), tablet_read_le16(report + 4),
+                   tablet_read_le16(report + 6),
+                   (report[1] >> 6) & 1u, report[1] & 1u,
+                   (report[1] >> 1) & 1u, (report[1] >> 2) & 1u);
+            if (full) {
+                int tilt_x = report[8] < 128 ? report[8] : report[8] - 256;
+                int tilt_y = report[9] < 128 ? report[9] : report[9] - 256;
+                printf(" tilt_x=%d tilt_y=%d", tilt_x, tilt_y);
+            }
+        }
+
+        putchar('\n');
+        if (fflush(stdout) == EOF) {
+            perror("write capture");
+            return 1;
+        }
+    }
+}
