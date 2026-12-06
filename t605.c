@@ -11,7 +11,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-enum { PEN_COORDINATE_MAX = 4096 };
+enum { PEN_COORDINATE_MAX = 4096, PEN_PRESSURE_MAX = 2047 };
 
 static unsigned int le16(const unsigned char *bytes){ return bytes[0] | ((unsigned int)bytes[1] << 8);}
 
@@ -178,7 +178,7 @@ static bool grab_tablet_inputs(const glob_t *paths, const char *tablet, int *gra
     return *count > 0;
 }
 
-static bool setup_pen(int fd)
+static bool setup_pen(int fd, bool swap_axes)
 {
     struct uinput_setup device = {
         .id = {.bustype = BUS_VIRTUAL, .version = 1},
@@ -186,9 +186,11 @@ static bool setup_pen(int fd)
     };
     const unsigned int keys[] = {BTN_TOOL_PEN, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2};
     const struct uinput_abs_setup axes[] = {
-        {.code = ABS_X, .absinfo = {.maximum = PEN_COORDINATE_MAX, .resolution = 52}},
-        {.code = ABS_Y, .absinfo = {.maximum = PEN_COORDINATE_MAX, .resolution = 77}},
-        {.code = ABS_PRESSURE, .absinfo = {.maximum = 2047}},
+        {.code = ABS_X, .absinfo = {.maximum = PEN_COORDINATE_MAX,
+                                   .resolution = swap_axes ? 52 : 77}},
+        {.code = ABS_Y, .absinfo = {.maximum = PEN_COORDINATE_MAX,
+                                   .resolution = swap_axes ? 77 : 52}},
+        {.code = ABS_PRESSURE, .absinfo = {.maximum = PEN_PRESSURE_MAX}},
     };
     if (ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_POINTER) < 0 ||
         ioctl(fd, UI_SET_EVBIT, EV_KEY) < 0 ||
@@ -220,12 +222,21 @@ struct shortcut {
 
 enum { TABLET_BUTTONS = 6, PEN_BUTTON_1 = TABLET_BUTTONS, PEN_BUTTON_2, SHORTCUT_COUNT };
 
+struct pen_settings {
+    int swap_axes;
+    int invert_x;
+    int invert_y;
+    int pressure_min;
+    int pressure_max;
+};
+
 static const unsigned int modifier_keys[] = {
     KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
 };
 enum { MODIFIER_COUNT = sizeof(modifier_keys) / sizeof(modifier_keys[0]) };
 
-static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t count)
+static bool load_config(const char *path, struct pen_settings *pen,
+                        struct shortcut *shortcuts, size_t count)
 {
     if (path == NULL)
         return true;
@@ -239,8 +250,24 @@ static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t 
     unsigned int number = 0;
     bool seen[SHORTCUT_COUNT] = {0};
     bool valid = true;
+    struct {
+        const char *name;
+        int *value;
+        int maximum;
+        bool seen;
+    } settings[] = {
+        {"swap-axes", &pen->swap_axes, 1, false},
+        {"invert-x", &pen->invert_x, 1, false},
+        {"invert-y", &pen->invert_y, 1, false},
+        {"pressure-min", &pen->pressure_min, PEN_PRESSURE_MAX, false},
+        {"pressure-max", &pen->pressure_max, PEN_PRESSURE_MAX, false},
+    };
     while (fgets(line, sizeof(line), file) != NULL) {
         ++number;
+        if (strchr(line, '\n') == NULL && !feof(file)) {
+            valid = false;
+            break;
+        }
         char *comment = strchr(line, '#');
         if (comment != NULL)
             *comment = '\0';
@@ -248,6 +275,25 @@ static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t 
         int fields = sscanf(line, "%31s %31s %31s %c", name, key_text, mask_text, &extra);
         if (fields == EOF)
             continue;
+        size_t option = 0;
+        size_t options = sizeof(settings) / sizeof(settings[0]);
+        while (option < options && strcmp(settings[option].name, name) != 0)
+            ++option;
+        if (option < options) {
+            if (fields != 2 || settings[option].seen) {
+                valid = false;
+                break;
+            }
+            char *end;
+            long value = strtol(key_text, &end, 10);
+            if (*end || value < 0 || value > settings[option].maximum) {
+                valid = false;
+                break;
+            }
+            *settings[option].value = value;
+            settings[option].seen = true;
+            continue;
+        }
         if (fields != 3) {
             valid = false;
             break;
@@ -273,8 +319,12 @@ static bool load_shortcuts(const char *path, struct shortcut *shortcuts, size_t 
     if (ferror(file))
         valid = false;
     if (!valid)
-        fprintf(stderr, "%s:%u: expected a unique button name, key code and modifier mask.\n",
+        fprintf(stderr, "%s:%u: invalid or duplicate configuration entry.\n",
                 path, number);
+    else if (pen->pressure_min >= pen->pressure_max) {
+        fprintf(stderr, "%s: pressure-min must be less than pressure-max.\n", path);
+        valid = false;
+    }
     fclose(file);
     return valid;
 }
@@ -362,7 +412,7 @@ static bool relay_shortcuts(int fd, const unsigned char *usages,
     return true;
 }
 
-static int relay_pen(int source, int output, int keyboard,
+static int relay_pen(int source, int output, int keyboard, const struct pen_settings *settings,
                      const struct shortcut *shortcuts, size_t count)
 {
     bool pressed[KEY_CNT] = {0};
@@ -409,12 +459,21 @@ static int relay_pen(int source, int output, int keyboard,
         }
         unsigned int raw_x = limited(le16(report + 2), PEN_COORDINATE_MAX);
         unsigned int raw_y = limited(le16(report + 4), PEN_COORDINATE_MAX);
+        unsigned int x = settings->swap_axes ? raw_y : raw_x;
+        unsigned int y = settings->swap_axes ? raw_x : raw_y;
+        if (settings->invert_x)
+            x = PEN_COORDINATE_MAX - x;
+        if (settings->invert_y)
+            y = PEN_COORDINATE_MAX - y;
+        int pressure = tip ? limited(le16(report + 6), settings->pressure_max) : 0;
+        pressure = pressure <= settings->pressure_min ? 0 :
+                   (pressure - settings->pressure_min) * PEN_PRESSURE_MAX /
+                   (settings->pressure_max - settings->pressure_min);
         struct input_event events[] = {
             {.type = EV_KEY, .code = BTN_TOUCH, .value = tip},
-            {.type = EV_ABS, .code = ABS_X, .value = PEN_COORDINATE_MAX - raw_y},
-            {.type = EV_ABS, .code = ABS_Y, .value = raw_x},
-            {.type = EV_ABS, .code = ABS_PRESSURE,
-             .value = tip ? limited(le16(report + 6), 2047) : 0},
+            {.type = EV_ABS, .code = ABS_X, .value = x},
+            {.type = EV_ABS, .code = ABS_Y, .value = y},
+            {.type = EV_ABS, .code = ABS_PRESSURE, .value = pressure},
             {.type = EV_KEY, .code = BTN_STYLUS,
              .value = shortcuts[PEN_BUTTON_1].key == 0 &&
                       ((buttons & 2u) || memchr(tablet_usages, shortcuts[PEN_BUTTON_1].usage, 5))},
@@ -442,7 +501,10 @@ static int run_driver(int source, const char *config)
         [PEN_BUTTON_2] = {"pen-2", 0x1d, 0, 0},
     };
     size_t shortcut_count = sizeof(shortcuts) / sizeof(shortcuts[0]);
-    if (!load_shortcuts(config, shortcuts, shortcut_count))
+    struct pen_settings settings = {
+        .swap_axes = 1, .invert_x = 1, .pressure_max = PEN_PRESSURE_MAX,
+    };
+    if (!load_config(config, &settings, shortcuts, shortcut_count))
         return 1;
 
     char tablet[256] = {0};
@@ -474,16 +536,16 @@ static int run_driver(int source, const char *config)
     int result = 1;
     if (grabs == NULL) {
         fputs("Could not enumerate physical input devices.\n", stderr);
-    } else if (!setup_pen(output)) {
+    } else if (!setup_pen(output, settings.swap_axes)) {
         perror("create virtual pen");
     } else if (!setup_shortcuts(keyboard, shortcuts, shortcut_count)) {
         perror("create virtual shortcuts");
     } else {
         size_t count = 0;
         if (grab_tablet_inputs(&paths, tablet, grabs, &count)) {
-            puts("T605 virtual pen active with landscape mapping. Press Ctrl+C to stop.");
+            puts("T605 virtual pen active. Press Ctrl+C to stop.");
             fflush(stdout);
-            result = relay_pen(source, output, keyboard, shortcuts, shortcut_count);
+            result = relay_pen(source, output, keyboard, &settings, shortcuts, shortcut_count);
         } else {
             fputs("Could not grab the T605 physical input devices.\n", stderr);
         }
@@ -501,7 +563,7 @@ static int run_driver(int source, const char *config)
 
 static void usage(FILE *stream, const char *program)
 {
-    fprintf(stream, "Usage: %s run [--shortcuts FILE] [/dev/hidrawN]\n"
+    fprintf(stream, "Usage: %s run [--config FILE] [/dev/hidrawN]\n"
                     "       %s {capture|capture-buttons|capture-raw} [/dev/hidrawN]\n",
             program, program);
 }
@@ -521,7 +583,8 @@ int main(int argc, char **argv) {
     bool raw = argc >= 2 && strcmp(argv[1], "capture-raw") == 0;
     const char *config = NULL;
     int node_arg = 2;
-    if (run && argc >= 4 && strcmp(argv[2], "--shortcuts") == 0) {
+    if (run && argc >= 4 &&
+        (strcmp(argv[2], "--config") == 0 || strcmp(argv[2], "--shortcuts") == 0)) {
         config = argv[3];
         node_arg = 4;
     }

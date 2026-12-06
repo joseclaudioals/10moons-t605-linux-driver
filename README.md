@@ -31,7 +31,7 @@ The landscape mapping swaps the axes and reverses the horizontal direction.
 ## Configure tablet and pen buttons
 
 By default, the driver emits the same six shortcuts captured from this tablet.
-To customize them, create a text file such as `shortcuts.conf` with one line
+To customize them, create a text file such as `settings.conf` with one line
 per button you want to change. Each line contains the button position, a
 Linux input key code, and a modifier mask. Omitted buttons keep their defaults.
 
@@ -48,12 +48,36 @@ pen-2           44        3   # Ctrl+Shift+Z
 ```
 
 Key codes are listed in `/usr/include/linux/input-event-codes.h`. The         
-sudo ./t605 run --shortcuts shortcuts.conf
+sudo ./t605 run --shortcuts settings.conf
 ```      
 
 The driver loads the file when it starts. Restart it after editing the file.
 It sends the configured key presses and releases through **T605 Virtual
 Shortcuts**.
+
+## Adjust axes and pressure
+
+You can put these settings in the same file as the button shortcuts. The
+values shown here are the defaults.
+
+```text
+swap-axes    1
+invert-x     1
+invert-y     0
+pressure-min 0
+pressure-max 2047
+```
+
+Use `0` or `1` for axis settings. Direction changes apply after the axis
+swap. Pressure is scaled linearly between the two limits. Raise the minimum
+to ignore light pressure, or lower the maximum to reach full output with
+less force. The minimum must be smaller than the maximum.
+
+```sh
+sudo ./t605 run --config settings.conf
+```
+
+The `--shortcuts` option also accepts these settings.
 
 ## Capture pen input
 
